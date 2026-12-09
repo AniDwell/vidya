@@ -1,6 +1,7 @@
-import { initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
+import { initializeApp, getApps, getApp } from "firebase/app";
+import { initializeAuth, getReactNativePersistence, getAuth } from "firebase/auth";
+import { initializeFirestore } from "firebase/firestore";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAYmtczK44xOzD3yEjPhKrLG_N4XrY_1Us",
@@ -12,11 +13,24 @@ const firebaseConfig = {
   measurementId: "G-0LMKDVCP2N"
 };
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-// Image Hosting API Upload Function
+let auth;
+try {
+  auth = initializeAuth(app, {
+    persistence: getReactNativePersistence(AsyncStorage),
+  });
+} catch (e) {
+  auth = getAuth(app);
+}
+
+const db = initializeFirestore(app, {
+  experimentalForceLongPolling: true,
+});
+
+export { auth, db };
+
+// Fixed Image Hosting API Upload Function (No manual Content-Type header)
 export const uploadImageToHost = async (imageUri) => {
   const formData = new FormData();
   formData.append("key", "6d207e02198a847aa98d0a2a901485a5");
@@ -31,15 +45,12 @@ export const uploadImageToHost = async (imageUri) => {
   const response = await fetch("https://freeimage.host/api/1/upload", {
     method: "POST",
     body: formData,
-    headers: {
-      "Content-Type": "multipart/form-data",
-    },
   });
 
   const data = await response.json();
-  if (data.status_code === 200) {
+  if (data && data.status_code === 200 && data.image?.url) {
     return data.image.url;
   } else {
-    throw new Error("Image upload failed");
+    throw new Error(data?.error?.message || "Image upload failed");
   }
 };
