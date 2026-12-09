@@ -1,3 +1,11 @@
+{
+  "name": "educhat-pro",
+  "version": "1.0.0",
+  "main": "expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android"
+  },
   "dependencies": {
     "@react-native-async-storage/async-storage": "1.23.1",
     "@react-navigation/bottom-tabs": "^6.5.20",
@@ -23,3 +31,7 @@
     "react-native-screens": "3.31.1",
     "react-native-svg": "15.2.0"
   },
+  "devDependencies": {
+    "@babel/core": "^7.20.0"
+  }
+}
