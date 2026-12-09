@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import {
   View, Text, Modal, TouchableOpacity, Image, FlatList, ActivityIndicator, StyleSheet
 } from "react-native";
@@ -18,6 +18,27 @@ const PDF_SCRAPER_HTML = `
 <canvas id="c"></canvas>
 <script>
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  let chunks = [];
+
+  function handleMsg(event) {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === 'START') {
+        chunks = [];
+      } else if (msg.type === 'CHUNK') {
+        chunks.push(msg.data);
+      } else if (msg.type === 'END') {
+        scrapePdf(chunks.join(''));
+        chunks = [];
+      }
+    } catch (e) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', error: e.message }));
+    }
+  }
+
+  window.addEventListener('message', handleMsg);
+  document.addEventListener('message', handleMsg);
+
   async function scrapePdf(base64Data) {
     try {
       const raw = atob(base64Data);
@@ -29,11 +50,11 @@ const PDF_SCRAPER_HTML = `
       const ctx = canvas.getContext('2d');
       for (let p = 1; p <= pdf.numPages; p++) {
         const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: 1.5 });
+        const viewport = page.getViewport({ scale: 1.1 });
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         await page.render({ canvasContext: ctx, viewport }).promise;
-        const jpeg = canvas.toDataURL('image/jpeg', 0.82);
+        const jpeg = canvas.toDataURL('image/jpeg', 0.78);
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PAGE', page: p, data: jpeg }));
       }
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'DONE' }));
@@ -41,6 +62,10 @@ const PDF_SCRAPER_HTML = `
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', error: e.message }));
     }
   }
+
+  window.onload = () => {
+    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'READY' }));
+  };
 </script>
 </body>
 </html>
@@ -48,60 +73,84 @@ const PDF_SCRAPER_HTML = `
 
 export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) {
   const [pdfName, setPdfName] = useState("");
-  const [pdfBase64, setPdfBase64] = useState(null);
-  const [scraping, setScraping] = useState(false);
+  const [pdfUri, setPdfUri] = useState(null);
+  const [webReady, setWebReady] = useState(false);
   const [statusText, setStatusText] = useState("Select a PDF to scrape pages as JPEG");
   const [totalPages, setTotalPages] = useState(0);
-  const [uploadedPages, setUploadedPages] = useState([]); // [{ page, url, selected }]
-  const [stage, setStage] = useState("PICK"); // "PICK" | "SCRAPING" | "CATALOGUE"
-  const [webViewRef, setWebViewRef] = useState(null);
+  const [uploadedPages, setUploadedPages] = useState([]);
+  const [stage, setStage] = useState("PICK");
+  const webViewRef = useRef(null);
 
   const pickPdf = async () => {
-    const res = await DocumentPicker.getDocumentAsync({
-      type: "application/pdf",
-      copyToCacheDirectory: true,
-    });
-    if (!res.canceled && res.assets?.[0]) {
-      const file = res.assets[0];
-      setPdfName(file.name);
-      const b64 = await FileSystem.readAsStringAsync(file.uri, {
-        encoding: FileSystem.EncodingType.Base64,
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: "application/pdf",
+        copyToCacheDirectory: true,
       });
-      setPdfBase64(b64);
-      setStatusText(`Ready: ${file.name}`);
+      if (!res.canceled && res.assets?.[0]) {
+        setPdfName(res.assets[0].name);
+        setPdfUri(res.assets[0].uri);
+        setStatusText(`Ready: ${res.assets[0].name}`);
+      }
+    } catch (e) {
+      setStatusText("PDF pick error: " + e.message);
     }
   };
 
-  const startScrape = () => {
-    if (!pdfBase64 || !webViewRef) return;
+  const startScrape = async () => {
+    if (!pdfUri || !webViewRef.current || !webReady) {
+      setStatusText("Scraper engine loading... 2 second baad dobara tap karein.");
+      return;
+    }
     setUploadedPages([]);
     setStage("SCRAPING");
-    setScraping(true);
-    setStatusText("Reading PDF pages...");
-    webViewRef.injectJavaScript(`scrapePdf("${pdfBase64}"); true;`);
+    setStatusText("Reading PDF safely in chunks...");
+
+    try {
+      const b64 = await FileSystem.readAsStringAsync(pdfUri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      webViewRef.current.postMessage(JSON.stringify({ type: "START" }));
+
+      // Send in 100KB chunks to prevent Android Binder crash
+      const CHUNK_SIZE = 100000;
+      for (let i = 0; i < b64.length; i += CHUNK_SIZE) {
+        const slice = b64.slice(i, i + CHUNK_SIZE);
+        webViewRef.current.postMessage(JSON.stringify({ type: "CHUNK", data: slice }));
+        await new Promise((r) => setTimeout(r, 15));
+      }
+
+      webViewRef.current.postMessage(JSON.stringify({ type: "END" }));
+    } catch (e) {
+      setStage("PICK");
+      setStatusText("File read error: " + e.message);
+    }
   };
 
   const handleWebMessage = async (event) => {
-    const msg = JSON.parse(event.nativeEvent.data);
-    if (msg.type === "TOTAL") {
-      setTotalPages(msg.total);
-      setStatusText(`Found ${msg.total} pages. Converting & uploading...`);
-    } else if (msg.type === "PAGE") {
-      setStatusText(`Uploading page ${msg.page} of ${totalPages || "?"}...`);
-      try {
-        const url = await uploadImageToHost(msg.data, true);
-        setUploadedPages((prev) => [...prev, { page: msg.page, url, selected: true }]);
-      } catch (err) {
-        setStatusText(`Page ${msg.page} upload failed, continuing...`);
+    try {
+      const msg = JSON.parse(event.nativeEvent.data);
+      if (msg.type === "READY") {
+        setWebReady(true);
+      } else if (msg.type === "TOTAL") {
+        setTotalPages(msg.total);
+        setStatusText(`Found ${msg.total} pages. Converting & uploading...`);
+      } else if (msg.type === "PAGE") {
+        setStatusText(`Uploading page ${msg.page} of ${totalPages || "?"}...`);
+        try {
+          const url = await uploadImageToHost(msg.data, true);
+          setUploadedPages((prev) => [...prev, { page: msg.page, url, selected: true }]);
+        } catch (err) {
+          setStatusText(`Page ${msg.page} upload failed, continuing...`);
+        }
+      } else if (msg.type === "DONE") {
+        setStage("CATALOGUE");
+      } else if (msg.type === "ERROR") {
+        setStage("PICK");
+        setStatusText("Scrape error: " + msg.error);
       }
-    } else if (msg.type === "DONE") {
-      setScraping(false);
-      setStage("CATALOGUE");
-    } else if (msg.type === "ERROR") {
-      setScraping(false);
-      setStage("PICK");
-      setStatusText("Scrape error: " + msg.error);
-    }
+    } catch (e) {}
   };
 
   const togglePageSelection = (pageNum) => {
@@ -115,7 +164,7 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
     if (selectedUrls.length === 0) return;
     onPagesConfirmed(selectedUrls);
     setStage("PICK");
-    setPdfBase64(null);
+    setPdfUri(null);
     setPdfName("");
     setUploadedPages([]);
   };
@@ -130,14 +179,14 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
           </TouchableOpacity>
         </View>
 
-        {/* Hidden PDF.js WebView Engine */}
-        <View style={{ height: 1, width: 1, opacity: 0 }}>
+        <View style={{ height: 1, width: 1, opacity: 0, position: "absolute" }}>
           <WebView
-            ref={(r) => setWebViewRef(r)}
+            ref={webViewRef}
             originWhitelist={["*"]}
             source={{ html: PDF_SCRAPER_HTML }}
             onMessage={handleWebMessage}
             javaScriptEnabled
+            domStorageEnabled
           />
         </View>
 
@@ -153,7 +202,7 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
               </Text>
             </TouchableOpacity>
 
-            {pdfBase64 && (
+            {pdfUri && (
               <TouchableOpacity style={styles.primaryBtn} onPress={startScrape}>
                 <Text style={styles.primaryBtnText}>Hit Scrape & Upload Pages</Text>
               </TouchableOpacity>
@@ -262,12 +311,7 @@ const styles = StyleSheet.create({
   },
   pageCardSelected: { borderColor: "#0084FF" },
   pageThumb: { width: "100%", height: 190, resizeMode: "cover" },
-  pageFooter: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    padding: 8,
-  },
+  pageFooter: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 8 },
   pageNum: { color: "#FFFFFF", fontSize: 12, fontWeight: "600" },
   checkCircle: {
     width: 20,
