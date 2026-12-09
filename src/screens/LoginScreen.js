@@ -1,24 +1,105 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
-  View, Text, TextInput, TouchableOpacity, Image, StyleSheet, ActivityIndicator
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  Image,
+  StyleSheet,
+  ActivityIndicator,
+  Switch,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ImagePicker from "expo-image-picker";
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
+import * as WebBrowser from "expo-web-browser";
+import * as Google from "expo-auth-session/providers/google";
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  signInWithCredential,
+} from "firebase/auth";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db, uploadImageToHost } from "../config/firebase";
 
+WebBrowser.maybeCompleteAuthSession();
+
+const CREDENTIALS_STORAGE_KEY = "@educhat_saved_credentials_v1";
+
+// Google Cloud Console -> APIs & Services -> Credentials se apni Client IDs yahan daalein
+const GOOGLE_AUTH_CONFIG = {
+  androidClientId: "YOUR_ANDROID_CLIENT_ID.apps.googleusercontent.com",
+  webClientId: "YOUR_WEB_CLIENT_ID.apps.googleusercontent.com",
+};
+
 export default function LoginScreen({ onLoginSuccess }) {
-  const [step, setStep] = useState("AUTH"); // AUTH or PROFILE_SETUP
+  const [step, setStep] = useState("AUTH"); // "AUTH" | "PROFILE_SETUP"
   const [isRegister, setIsRegister] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  
+  const [rememberCredentials, setRememberCredentials] = useState(true);
+
   // Profile Setup States
   const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
   const [photoUri, setPhotoUri] = useState(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+
+  const [request, response, promptAsync] = Google.useIdTokenAuthRequest(
+    GOOGLE_AUTH_CONFIG
+  );
+
+  // Saved credentials load karein
+  useEffect(() => {
+    const loadSavedCredentials = async () => {
+      try {
+        const raw = await AsyncStorage.getItem(CREDENTIALS_STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (saved.email) setEmail(saved.email);
+          if (saved.password) setPassword(saved.password);
+          if (typeof saved.remember === "boolean") {
+            setRememberCredentials(saved.remember);
+          }
+        }
+      } catch (e) {
+        // Ignore storage read error
+      }
+    };
+    loadSavedCredentials();
+  }, []);
+
+  // Google Auth response handle karein
+  useEffect(() => {
+    if (response?.type === "success") {
+      const { id_token } = response.params;
+      if (id_token) {
+        handleFirebaseGoogleSignIn(id_token);
+      }
+    } else if (response?.type === "error") {
+      setErrorMsg("Google sign-in cancel ya fail ho gaya.");
+    }
+  }, [response]);
+
+  const persistCredentialsIfNeeded = async (userEmail, userPassword) => {
+    try {
+      if (rememberCredentials) {
+        await AsyncStorage.setItem(
+          CREDENTIALS_STORAGE_KEY,
+          JSON.stringify({
+            email: userEmail,
+            password: userPassword,
+            remember: true,
+          })
+        );
+      } else {
+        await AsyncStorage.removeItem(CREDENTIALS_STORAGE_KEY);
+      }
+    } catch (e) {
+      // Ignore storage write error
+    }
+  };
 
   const generateUniqueUID = () => {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -29,23 +110,59 @@ export default function LoginScreen({ onLoginSuccess }) {
     return code;
   };
 
-  const handleAuth = async () => {
+  const routeAfterFirebaseAuth = async (firebaseUser) => {
+    const userDoc = await getDoc(doc(db, "users", firebaseUser.uid));
+    if (userDoc.exists()) {
+      onLoginSuccess(userDoc.data());
+    } else {
+      if (firebaseUser.displayName && !username) {
+        setUsername(firebaseUser.displayName);
+      }
+      if (firebaseUser.photoURL && !photoUri) {
+        setPhotoUri(firebaseUser.photoURL);
+      }
+      setStep("PROFILE_SETUP");
+    }
+  };
+
+  const handleFirebaseGoogleSignIn = async (idToken) => {
     setErrorMsg("");
-    if (!email || !password) return setErrorMsg("Email aur password daalein.");
     setLoading(true);
     try {
-      let userCred;
+      const credential = GoogleAuthProvider.credential(idToken);
+      const userCred = await signInWithCredential(auth, credential);
+      await routeAfterFirebaseAuth(userCred.user);
+    } catch (err) {
+      setErrorMsg(err.message || "Google authentication error.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleAuth = async () => {
+    setErrorMsg("");
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !password) {
+      return setErrorMsg("Email aur password daalein.");
+    }
+    setLoading(true);
+    try {
+      await persistCredentialsIfNeeded(cleanEmail, password);
+
       if (isRegister) {
-        userCred = await createUserWithEmailAndPassword(auth, email, password);
-        setStep("PROFILE_SETUP");
+        const userCred = await createUserWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password
+        );
+        await routeAfterFirebaseAuth(userCred.user);
       } else {
-        userCred = await signInWithEmailAndPassword(auth, email, password);
-        const userDoc = await getDoc(doc(db, "users", userCred.user.uid));
-        if (userDoc.exists()) {
-          onLoginSuccess(userDoc.data());
-        } else {
-          setStep("PROFILE_SETUP");
-        }
+        const userCred = await signInWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          password
+        );
+        await routeAfterFirebaseAuth(userCred.user);
       }
     } catch (err) {
       setErrorMsg(err.message);
@@ -70,7 +187,9 @@ export default function LoginScreen({ onLoginSuccess }) {
     try {
       let photoUrl = "https://iili.io/default-avatar.png";
       if (photoUri) {
-        photoUrl = await uploadImageToHost(photoUri);
+        photoUrl = photoUri.startsWith("http")
+          ? photoUri
+          : await uploadImageToHost(photoUri);
       }
       const customUid = generateUniqueUID();
       const userData = {
@@ -99,10 +218,16 @@ export default function LoginScreen({ onLoginSuccess }) {
       <View style={styles.webCard}>
         <Image source={require("../../assets/icon.png")} style={styles.logo} />
         <Text style={styles.title}>
-          {step === "AUTH" ? (isRegister ? "Create Web Account" : "Sign in to EduChat") : "Setup Your Profile"}
+          {step === "AUTH"
+            ? isRegister
+              ? "Create Web Account"
+              : "Sign in to EduChat"
+            : "Setup Your Profile"}
         </Text>
         <Text style={styles.subtitle}>
-          {step === "AUTH" ? "Connected to yashraj-3615 Firebase" : "Apni photo aur bio add karein"}
+          {step === "AUTH"
+            ? "Connected to yashraj-3615 Firebase"
+            : "Apni photo aur bio add karein"}
         </Text>
 
         {errorMsg ? <Text style={styles.errorText}>{errorMsg}</Text> : null}
@@ -116,6 +241,7 @@ export default function LoginScreen({ onLoginSuccess }) {
               value={email}
               onChangeText={setEmail}
               autoCapitalize="none"
+              keyboardType="email-address"
             />
             <TextInput
               style={styles.input}
@@ -125,14 +251,50 @@ export default function LoginScreen({ onLoginSuccess }) {
               onChangeText={setPassword}
               secureTextEntry
             />
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleAuth} disabled={loading}>
-              {loading ? <ActivityIndicator color="#000" /> : (
-                <Text style={styles.primaryBtnText}>{isRegister ? "Continue" : "Login"}</Text>
+
+            <View style={styles.rememberRow}>
+              <Text style={styles.rememberText}>Remember login credentials</Text>
+              <Switch
+                value={rememberCredentials}
+                onValueChange={setRememberCredentials}
+                trackColor={{ false: "#1E293B", true: "#0084FF" }}
+                thumbColor="#FFFFFF"
+              />
+            </View>
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={handleAuth}
+              disabled={loading}
+            >
+              {loading ? (
+                <ActivityIndicator color="#FFF" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {isRegister ? "Continue" : "Login"}
+                </Text>
               )}
             </TouchableOpacity>
+
+            <View style={styles.dividerRow}>
+              <View style={styles.dividerLine} />
+              <Text style={styles.dividerText}>OR</Text>
+              <View style={styles.dividerLine} />
+            </View>
+
+            <TouchableOpacity
+              style={styles.googleBtn}
+              onPress={() => promptAsync()}
+              disabled={!request || loading}
+            >
+              <Text style={styles.googleBtnText}>Continue with Google</Text>
+            </TouchableOpacity>
+
             <TouchableOpacity onPress={() => setIsRegister(!isRegister)}>
               <Text style={styles.switchText}>
-                {isRegister ? "Already have an account? Sign In" : "New user? Create Account"}
+                {isRegister
+                  ? "Already have an account? Sign In"
+                  : "New user? Create Account"}
               </Text>
             </TouchableOpacity>
           </>
@@ -160,9 +322,17 @@ export default function LoginScreen({ onLoginSuccess }) {
               onChangeText={setBio}
               multiline
             />
-            <TouchableOpacity style={styles.orangeBtn} onPress={completeProfile} disabled={loading}>
-              {loading ? <ActivityIndicator color="#FFF" /> : (
-                <Text style={styles.orangeBtnText}>Generate UID & Enter App</Text>
+            <TouchableOpacity
+              style={styles.orangeBtn}
+              onPress={completeProfile}
+              disabled={loading}
+            >
+              {loading ? (
+                <ActivityIndicator color="#FFF" />
+              ) : (
+                <Text style={styles.orangeBtnText}>
+                  Generate UID & Enter App
+                </Text>
               )}
             </TouchableOpacity>
           </>
@@ -173,7 +343,12 @@ export default function LoginScreen({ onLoginSuccess }) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#000000", justifyContent: "center", padding: 20 },
+  container: {
+    flex: 1,
+    backgroundColor: "#000000",
+    justifyContent: "center",
+    padding: 20,
+  },
   webCard: {
     backgroundColor: "#0B111A",
     borderRadius: 16,
@@ -196,15 +371,43 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     marginBottom: 12,
   },
+  rememberRow: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+    paddingHorizontal: 2,
+  },
+  rememberText: { color: "#CBD5E1", fontSize: 13 },
   primaryBtn: {
     width: "100%",
     backgroundColor: "#0084FF",
     padding: 14,
     borderRadius: 10,
     alignItems: "center",
-    marginTop: 6,
+    marginTop: 4,
   },
   primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 16 },
+  dividerRow: {
+    width: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    marginVertical: 14,
+    gap: 10,
+  },
+  dividerLine: { flex: 1, height: 1, backgroundColor: "#1E293B" },
+  dividerText: { color: "#64748B", fontSize: 12, fontWeight: "700" },
+  googleBtn: {
+    width: "100%",
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#FF6B00",
+    padding: 14,
+    borderRadius: 10,
+    alignItems: "center",
+  },
+  googleBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
   orangeBtn: {
     width: "100%",
     backgroundColor: "#FF6B00",
