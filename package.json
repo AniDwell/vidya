@@ -1,22 +1,17 @@
-{
-  "name": "educhat-pro",
-  "version": "1.0.0",
-  "main": "expo/AppEntry.js",
-  "scripts": {
-    "start": "expo start",
-    "android": "expo run:android"
-  },
   "dependencies": {
+    "@react-native-async-storage/async-storage": "1.23.1",
     "@react-navigation/bottom-tabs": "^6.5.20",
     "@react-navigation/native": "^6.1.17",
     "@react-navigation/native-stack": "^6.9.26",
     "expo": "~51.0.28",
+    "expo-auth-session": "~5.5.2",
     "expo-camera": "~15.0.16",
     "expo-file-system": "~17.0.1",
     "expo-image-picker": "~15.0.7",
     "expo-media-library": "~16.0.5",
     "expo-sharing": "~12.0.1",
     "expo-status-bar": "~1.12.1",
+    "expo-web-browser": "~13.0.3",
     "firebase": "^10.12.2",
     "lucide-react-native": "^0.400.0",
     "react": "18.2.0",
@@ -28,7 +23,3 @@
     "react-native-screens": "3.31.1",
     "react-native-svg": "15.2.0"
   },
-  "devDependencies": {
-    "@babel/core": "^7.20.0"
-  }
-}
