@@ -30,17 +30,25 @@ const db = initializeFirestore(app, {
 
 export { auth, db };
 
-// Fixed Image Hosting API Upload Function (No manual Content-Type header)
-export const uploadImageToHost = async (imageUri) => {
+const FREEIMAGE_KEY = "6d207e02198a847aa98d0a2a901485a5";
+
+// Supports both local file URI and base64 JPEG (from PDF scraper)
+export const uploadImageToHost = async (source, isBase64 = false) => {
   const formData = new FormData();
-  formData.append("key", "6d207e02198a847aa98d0a2a901485a5");
+  formData.append("key", FREEIMAGE_KEY);
   formData.append("action", "upload");
-  formData.append("source", {
-    uri: imageUri,
-    type: "image/jpeg",
-    name: `upload_${Date.now()}.jpg`,
-  });
   formData.append("format", "json");
+
+  if (isBase64) {
+    const cleanBase64 = source.replace(/^data:image\/\w+;base64,/, "");
+    formData.append("source", cleanBase64);
+  } else {
+    formData.append("source", {
+      uri: source,
+      type: "image/jpeg",
+      name: `educhat_${Date.now()}.jpg`,
+    });
+  }
 
   const response = await fetch("https://freeimage.host/api/1/upload", {
     method: "POST",
@@ -50,7 +58,6 @@ export const uploadImageToHost = async (imageUri) => {
   const data = await response.json();
   if (data && data.status_code === 200 && data.image?.url) {
     return data.image.url;
-  } else {
-    throw new Error(data?.error?.message || "Image upload failed");
   }
+  throw new Error(data?.error?.message || "Image upload failed");
 };
