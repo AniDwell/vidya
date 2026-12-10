@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "EduChat",
-    "slug": "educhat-app",
+    "name": "Redo",
+    "slug": "redo-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -14,6 +14,7 @@
     },
     "android": {
       "package": "com.yashraj.educhat",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#000000"
@@ -31,14 +32,14 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow EduChat to scan QR codes."
+          "cameraPermission": "Allow Redo to scan QR codes."
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "Allow EduChat to save syllabus notes to your gallery.",
-          "savePhotosPermission": "Allow EduChat to save images."
+          "photosPermission": "Allow Redo to save syllabus notes to your gallery.",
+          "savePhotosPermission": "Allow Redo to save images."
         }
       ]
     ]
