@@ -6,12 +6,12 @@ import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system";
 import * as MediaLibrary from "expo-media-library";
 import * as Sharing from "expo-sharing";
-import { Search, Plus, Download, FileText, X, Send, Bookmark, BookOpen, Trash2 } from "lucide-react-native";
+import { Search, Plus, Download, FileText, X, Bookmark, BookOpen, Trash2 } from "lucide-react-native";
 import {
   collection, addDoc, deleteDoc, doc, updateDoc, arrayUnion, arrayRemove, query, orderBy, onSnapshot, where, setDoc
 } from "firebase/firestore";
 import { db, uploadImageToHost } from "../config/firebase";
-import { HalfBottomSheet, ConfirmModal } from "../components/BottomSheetModal";
+import { InstagramShareSheet, ConfirmModal } from "../components/BottomSheetModal";
 import PdfScraperModal from "../components/PdfScraperModal";
 import PageCurlReader from "../components/PageCurlReader";
 
@@ -28,21 +28,17 @@ export default function SyllabusScreen({ currentUser, route }) {
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
   const [categoryMap, setCategoryMap] = useState(DEFAULT_CATEGORY_MAP);
 
-  // Browse Filters
   const [selectedCatFilter, setSelectedCatFilter] = useState("All");
   const [selectedSubFilter, setSelectedSubFilter] = useState("All");
   const [search, setSearch] = useState("");
 
-  // Book Chapters Modal & Page-Curl Reader
   const [selectedBook, setSelectedBook] = useState(null);
   const [readingChapter, setReadingChapter] = useState(null);
   const [chapterToDelete, setChapterToDelete] = useState(null);
 
-  // Half-Screen Share Sheet
   const [shareItem, setShareItem] = useState(null);
   const [myChats, setMyChats] = useState([]);
 
-  // Upload Form
   const [modalOpen, setModalOpen] = useState(false);
   const [pdfExtractorOpen, setPdfExtractorOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -75,7 +71,6 @@ export default function SyllabusScreen({ currentUser, route }) {
     });
   }, []);
 
-  // Sync Category -> Subjects map from Firestore
   useEffect(() => {
     return onSnapshot(collection(db, "syllabus_categories"), (snap) => {
       const merged = { ...DEFAULT_CATEGORY_MAP };
@@ -102,7 +97,6 @@ export default function SyllabusScreen({ currentUser, route }) {
     });
   }, []);
 
-  // Group chapters into unified Books when Book Title + Subject match
   const groupedBooks = useMemo(() => {
     const map = new Map();
     notes.forEach((item) => {
@@ -127,7 +121,6 @@ export default function SyllabusScreen({ currentUser, route }) {
       if (item.coverUrl) group.coverUrl = item.coverUrl;
     });
 
-    // Sort chapters naturally inside each book (Chapter 1, Chapter 2, ...)
     const list = Array.from(map.values());
     list.forEach((book) => {
       book.chapters.sort((a, b) =>
@@ -137,7 +130,6 @@ export default function SyllabusScreen({ currentUser, route }) {
     return list;
   }, [notes]);
 
-  // Keep selectedBook updated if chapters change
   const activeBook = useMemo(() => {
     if (!selectedBook) return null;
     return groupedBooks.find((b) => b.bookKey === selectedBook.bookKey) || null;
@@ -228,25 +220,27 @@ export default function SyllabusScreen({ currentUser, route }) {
     setShareItem(null);
   };
 
-  const shareToInAppChat = async (targetChat) => {
+  const shareBookToSelectedChats = async (chosenChats) => {
     if (!shareItem) return;
-    await addDoc(collection(db, "chats", targetChat.id, "messages"), {
-      text: "",
-      bookId: shareItem.id,
-      bookTitle: `${shareItem.title} (${shareItem.chapter})`,
-      bookCover: shareItem.coverUrl || shareItem.pageUrl,
-      imageUrl: shareItem.coverUrl || shareItem.pageUrl,
-      senderId: currentUser.firebaseUid,
-      senderName: currentUser.username,
-      senderPhoto: currentUser.photoUrl,
-      reactions: {},
-      pinned: false,
-      createdAt: Date.now(),
-    });
-    await updateDoc(doc(db, "chats", targetChat.id), {
-      lastMessage: `Shared book: ${shareItem.title}`,
-      updatedAt: Date.now(),
-    });
+    for (const targetChat of chosenChats) {
+      await addDoc(collection(db, "chats", targetChat.id, "messages"), {
+        text: "",
+        bookId: shareItem.id,
+        bookTitle: `${shareItem.title} (${shareItem.chapter})`,
+        bookCover: shareItem.coverUrl || shareItem.pageUrl,
+        imageUrl: shareItem.coverUrl || shareItem.pageUrl,
+        senderId: currentUser.firebaseUid,
+        senderName: currentUser.username,
+        senderPhoto: currentUser.photoUrl,
+        reactions: {},
+        pinned: false,
+        createdAt: Date.now(),
+      });
+      await updateDoc(doc(db, "chats", targetChat.id), {
+        lastMessage: `Shared book: ${shareItem.title}`,
+        updatedAt: Date.now(),
+      });
+    }
     setShareItem(null);
   };
 
@@ -255,7 +249,6 @@ export default function SyllabusScreen({ currentUser, route }) {
     selectedCatFilter !== "All" && selectedCatFilter !== "Bookmarks"
       ? categoryMap[selectedCatFilter] || []
       : [];
-
   const subjectsForUploadCategory = categoryMap[uploadCategory] || [];
 
   const filteredBooks = groupedBooks.filter((book) => {
@@ -276,7 +269,6 @@ export default function SyllabusScreen({ currentUser, route }) {
 
   return (
     <View style={styles.container}>
-      {/* Thinner Sleek Header */}
       <View style={styles.header}>
         <View style={styles.topRow}>
           <Text style={styles.headerTitle}>Syllabus</Text>
@@ -292,7 +284,6 @@ export default function SyllabusScreen({ currentUser, route }) {
           </View>
         </View>
 
-        {/* Category Pills */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
           {["All", "Bookmarks", ...categoryNames].map((cat) => (
             <TouchableOpacity
@@ -310,7 +301,6 @@ export default function SyllabusScreen({ currentUser, route }) {
           ))}
         </ScrollView>
 
-        {/* Subject Pills inside Selected Category */}
         {subjectsForSelectedFilter.length > 0 && (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
             {["All", ...subjectsForSelectedFilter].map((sub) => (
@@ -328,7 +318,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         )}
       </View>
 
-      {/* 2-Column Full-Cover Movie-Poster Book Grid */}
       <FlatList
         data={filteredBooks}
         numColumns={2}
@@ -371,7 +360,7 @@ export default function SyllabusScreen({ currentUser, route }) {
         <Plus color="#FFFFFF" size={26} />
       </TouchableOpacity>
 
-      {/* Book Chapters Drawer / Modal (Shows all chapters grouped under one Book) */}
+      {/* Book Chapters Drawer */}
       <Modal
         visible={!!activeBook}
         animationType="slide"
@@ -456,36 +445,28 @@ export default function SyllabusScreen({ currentUser, route }) {
         onClose={() => setReadingChapter(null)}
       />
 
-      {/* Half-Screen Share Menu */}
-      <HalfBottomSheet visible={!!shareItem} onClose={() => setShareItem(null)} title="Share Chapter">
-        <TouchableOpacity
-          style={styles.shareActionBtn}
-          onPress={() => saveAndShareExternal(shareItem.coverUrl || shareItem.pageUrl)}
-        >
-          <Download color="#0084FF" size={18} />
-          <Text style={styles.shareActionText}>Save Cover & Share Across Platforms</Text>
-        </TouchableOpacity>
+      {/* Instagram-Style Share Sheet */}
+      <InstagramShareSheet
+        visible={!!shareItem}
+        onClose={() => setShareItem(null)}
+        title="Share Chapter"
+        chats={myChats}
+        currentUserId={currentUser.firebaseUid}
+        onSendToSelected={shareBookToSelectedChats}
+        topExtra={
+          shareItem ? (
+            <TouchableOpacity
+              style={styles.shareActionBtn}
+              onPress={() => saveAndShareExternal(shareItem.coverUrl || shareItem.pageUrl)}
+            >
+              <Download color="#0084FF" size={18} />
+              <Text style={styles.shareActionText}>Save Cover & Share Across Platforms</Text>
+            </TouchableOpacity>
+          ) : null
+        }
+      />
 
-        <Text style={styles.shareSectionLabel}>SEND TO IN-APP CHAT / COMMUNITY</Text>
-        <FlatList
-          data={myChats}
-          keyExtractor={(c) => c.id}
-          renderItem={({ item }) => {
-            const label =
-              item.type === "DIRECT"
-                ? Object.entries(item.userDetails || {}).find(([k]) => k !== currentUser.firebaseUid)?.[1]?.name
-                : item.name;
-            return (
-              <TouchableOpacity style={styles.chatShareRow} onPress={() => shareToInAppChat(item)}>
-                <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "600" }}>{label}</Text>
-                <Send color="#0084FF" size={16} />
-              </TouchableOpacity>
-            );
-          }}
-        />
-      </HalfBottomSheet>
-
-      {/* Upload Syllabus Modal (Category -> Subject Selection + PDF Extractor) */}
+      {/* Upload Syllabus Modal */}
       <Modal visible={modalOpen} animationType="slide">
         <ScrollView style={styles.modalContainer} contentContainerStyle={{ padding: 18 }}>
           <View style={styles.modalTop}>
@@ -510,7 +491,6 @@ export default function SyllabusScreen({ currentUser, route }) {
             onChangeText={setChapter}
           />
 
-          {/* Step 1: Select or Create Category */}
           <Text style={styles.fieldLabel}>1. Select Category</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
             {categoryNames.map((cat) => (
@@ -540,7 +520,6 @@ export default function SyllabusScreen({ currentUser, route }) {
             </TouchableOpacity>
           </View>
 
-          {/* Step 2: Select Subject from Selected Category */}
           <Text style={styles.fieldLabel}>2. Select Subject in {uploadCategory}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
             {subjectsForUploadCategory.map((sub) => (
@@ -566,7 +545,6 @@ export default function SyllabusScreen({ currentUser, route }) {
             </TouchableOpacity>
           </View>
 
-          {/* Bookwork vs Notebook Work */}
           <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
             <TouchableOpacity
               style={[styles.toggleBtn, workType === "BOOKWORK" && styles.toggleActive]}
@@ -582,7 +560,6 @@ export default function SyllabusScreen({ currentUser, route }) {
             </TouchableOpacity>
           </View>
 
-          {/* PDF Page Extractor Button */}
           <TouchableOpacity style={styles.pdfBtn} onPress={() => setPdfExtractorOpen(true)}>
             <FileText color="#0084FF" size={18} />
             <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
@@ -774,22 +751,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
     backgroundColor: "#000000",
-    padding: 14,
+    padding: 13,
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#0084FF",
-    marginBottom: 14,
+    marginBottom: 10,
   },
   shareActionText: { color: "#FFFFFF", fontWeight: "700", fontSize: 13 },
-  shareSectionLabel: { color: "#64748B", fontSize: 11, fontWeight: "700", marginBottom: 8 },
-  chatShareRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
   modalContainer: { flex: 1, backgroundColor: "#000000" },
   modalTop: {
     flexDirection: "row",
