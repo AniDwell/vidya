@@ -16,6 +16,7 @@ import {
   UserPlus,
   Users,
   Globe,
+  Lock,
   QrCode,
   Pin,
   BellOff,
@@ -27,6 +28,7 @@ import {
   ArrowLeft,
   Image as ImageIcon,
   ShieldCheck,
+  BadgeCheck,
 } from "lucide-react-native";
 import { CameraView, Camera, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
@@ -43,6 +45,7 @@ import {
   addDoc,
   deleteDoc,
   updateDoc,
+  arrayUnion,
 } from "firebase/firestore";
 import { db, uploadImageToHost } from "../config/firebase";
 import {
@@ -63,8 +66,9 @@ const formatMsgTime = (ts) => {
 
 export default function HomeScreen({ currentUser, navigation }) {
   const [chats, setChats] = useState([]);
+  const [publicCommunities, setPublicCommunities] = useState([]);
   const [usersMap, setUsersMap] = useState({});
-  const [activeTab, setActiveTab] = useState("DIRECT"); // "DIRECT" | "GROUP" | "COMMUNITY" | "GENERAL"
+  const [activeTab, setActiveTab] = useState("DIRECT");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Rotating + Icon & Smooth Drawer Animation
@@ -74,7 +78,7 @@ export default function HomeScreen({ currentUser, navigation }) {
 
   // Full-Page Add Contact Modal
   const [addContactPage, setAddContactPage] = useState(false);
-  const [scannerMode, setScannerMode] = useState("CAMERA"); // "CAMERA" | "CODE"
+  const [scannerMode, setScannerMode] = useState("CAMERA");
   const [targetUid, setTargetUid] = useState("");
   const [scanError, setScanError] = useState("");
   const [permission, requestPermission] = useCameraPermissions();
@@ -83,11 +87,13 @@ export default function HomeScreen({ currentUser, navigation }) {
   const [createType, setCreateType] = useState(null); // "GROUP" | "COMMUNITY"
   const [roomName, setRoomName] = useState("");
   const [roomDesc, setRoomDesc] = useState("");
+  const [roomPrivacy, setRoomPrivacy] = useState("PUBLIC"); // "PUBLIC" | "PRIVATE"
   const [roomPfpUri, setRoomPfpUri] = useState(null);
   const [selectedMembers, setSelectedMembers] = useState([]);
   const [specialPosters, setSpecialPosters] = useState([]);
   const [createError, setCreateError] = useState("");
   const [creating, setCreating] = useState(false);
+  const [commPermNotice, setCommPermNotice] = useState(false);
 
   // Chat Options, Delete & Full PFP
   const [menuChat, setMenuChat] = useState(null);
@@ -99,6 +105,10 @@ export default function HomeScreen({ currentUser, navigation }) {
   });
 
   const prevUpdatedMap = useRef({});
+  const isHeadAdmin =
+    currentUser?.isHeadAdmin || currentUser?.customUid === "EDU-AMNIN";
+  const canCreateCommunity =
+    isHeadAdmin || !!currentUser?.canCreateCommunity;
 
   useEffect(() => {
     return onSnapshot(collection(db, "users"), (snap) => {
@@ -143,6 +153,24 @@ export default function HomeScreen({ currentUser, navigation }) {
       setChats(list);
     });
   }, []);
+
+  // Listen to Public Communities so anyone can discover & join them
+  useEffect(() => {
+    const q = query(
+      collection(db, "chats"),
+      where("type", "==", "COMMUNITY"),
+      where("privacy", "==", "PUBLIC")
+    );
+    return onSnapshot(q, (snap) => {
+      setPublicCommunities(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .filter(
+            (c) => !(c.participants || []).includes(currentUser.firebaseUid)
+          )
+      );
+    });
+  }, [currentUser.firebaseUid]);
 
   const togglePlusDrawer = () => {
     const next = !drawerOpen;
@@ -256,9 +284,7 @@ export default function HomeScreen({ currentUser, navigation }) {
           return;
         }
       }
-      setScanError(
-        "Could not detect a QR code in that image. Try a clearer QR or enter Edu ID."
-      );
+      setScanError("Could not detect a QR code. Try a clearer QR or Edu ID.");
     } catch {
       setScanError("Unable to decode QR from image. Enter Edu ID manually.");
     }
@@ -276,9 +302,14 @@ export default function HomeScreen({ currentUser, navigation }) {
 
   const openRoomCreator = (type) => {
     closePlusDrawer();
+    if (type === "COMMUNITY" && !canCreateCommunity) {
+      setCommPermNotice(true);
+      return;
+    }
     setCreateType(type);
     setRoomName("");
     setRoomDesc("");
+    setRoomPrivacy("PUBLIC");
     setRoomPfpUri(null);
     setSelectedMembers([]);
     setSpecialPosters([]);
@@ -306,9 +337,7 @@ export default function HomeScreen({ currentUser, navigation }) {
     setCreateError("");
     if (!roomName.trim()) return setCreateError("Please enter a name.");
     if (createType === "GROUP" && selectedMembers.length < 2) {
-      return setCreateError(
-        "Group requires at least 2 added members (more than 2 people)."
-      );
+      return setCreateError("Select at least 2 contacts for a Group.");
     }
 
     setCreating(true);
@@ -328,9 +357,13 @@ export default function HomeScreen({ currentUser, navigation }) {
         type: createType,
         name: roomName.trim(),
         description: roomDesc.trim(),
+        privacy: createType === "COMMUNITY" ? roomPrivacy : "PRIVATE",
         photoUrl,
         adminId: currentUser.firebaseUid,
+        groupAdmins: [currentUser.firebaseUid],
         specialAdmins: allowedSenders,
+        onlyAdminsCanSend: false,
+        rules: "",
         participants: allParticipants,
         linkedSyllabusIds: [],
         unreadCounts: { [currentUser.firebaseUid]: 0 },
@@ -350,6 +383,13 @@ export default function HomeScreen({ currentUser, navigation }) {
     } finally {
       setCreating(false);
     }
+  };
+
+  const joinPublicCommunity = async (comm) => {
+    await updateDoc(doc(db, "chats", comm.id), {
+      participants: arrayUnion(currentUser.firebaseUid),
+    });
+    openChat(comm, comm.name, comm.photoUrl, null);
   };
 
   const toggleChatFlag = async (chat, field) => {
@@ -376,7 +416,6 @@ export default function HomeScreen({ currentUser, navigation }) {
     });
   };
 
-  // Unseen message counts per category (NO total chat counts shown in pills)
   const getUnseenFor = (list) =>
     list.reduce(
       (sum, c) => sum + (c.unreadCounts?.[currentUser.firebaseUid] || 0),
@@ -396,7 +435,7 @@ export default function HomeScreen({ currentUser, navigation }) {
   const unseenGeneral = getUnseenFor(generalChats);
   const totalUnseen = getUnseenFor(chats);
 
-  // Horizontal Contact List
+  // ONLY Contacts (people with whom the user has an existing DIRECT chat)
   const contactItems = directChats.map((c) => {
     const otherEntry = Object.entries(c.userDetails || {}).find(
       ([k]) => k !== currentUser.firebaseUid
@@ -408,16 +447,17 @@ export default function HomeScreen({ currentUser, navigation }) {
     return {
       chat: c,
       otherUid,
+      userDoc: liveUser,
       name: otherEntry?.[1]?.name || "User",
       photo: otherEntry?.[1]?.photo,
       isOnline,
     };
   });
 
-  // Other users available to add to Group / Community
-  const availableUsers = Object.values(usersMap).filter(
-    (u) => u.firebaseUid && u.firebaseUid !== currentUser.firebaseUid
-  );
+  // Contacts only for Group/Community member picker
+  const myContactUsers = contactItems
+    .map((ct) => ct.userDoc)
+    .filter((u) => u && u.firebaseUid);
 
   const filteredList = chats.filter((c) => {
     if (activeTab === "DIRECT" && c.type !== "DIRECT") return false;
@@ -489,15 +529,29 @@ export default function HomeScreen({ currentUser, navigation }) {
             source={avatar ? { uri: avatar } : require("../../assets/icon.png")}
             style={styles.rowAvatar}
           />
-          {/* Show green dot ONLY when user is online */}
           {isOnline && <View style={styles.onlineOnlyDot} />}
         </TouchableOpacity>
 
         <View style={{ flex: 1 }}>
           <View style={styles.rowTopLine}>
-            <Text style={styles.rowName} numberOfLines={1}>
-              {title}
-            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                flex: 1,
+              }}
+            >
+              <Text style={styles.rowName} numberOfLines={1}>
+                {title}
+              </Text>
+              {liveUser?.isVerified && (
+                <BadgeCheck color="#0084FF" size={15} />
+              )}
+              {item.type === "COMMUNITY" && item.privacy === "PRIVATE" && (
+                <Lock color="#64748B" size={12} />
+              )}
+            </View>
             <Text style={styles.rowTime}>{formatMsgTime(item.updatedAt)}</Text>
           </View>
 
@@ -530,7 +584,7 @@ export default function HomeScreen({ currentUser, navigation }) {
 
   return (
     <View style={styles.container}>
-      {/* Curved Electric Blue Hero Header with Top Search Bar + Rotating + Button */}
+      {/* Curved Electric Blue Hero Header */}
       <View style={styles.heroHeader}>
         <View style={styles.topSearchRow}>
           <View style={styles.topSearchBox}>
@@ -560,7 +614,6 @@ export default function HomeScreen({ currentUser, navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Smooth Sliding Action Drawer triggered by Top + Icon */}
         <Animated.View
           style={[
             styles.slidingDrawer,
@@ -609,7 +662,6 @@ export default function HomeScreen({ currentUser, navigation }) {
           </Text>
         </View>
 
-        {/* Horizontal Contact List */}
         {contactItems.length > 0 && (
           <View style={{ marginTop: 12 }}>
             <Text style={styles.contactListLabel}>Contact List</Text>
@@ -649,7 +701,6 @@ export default function HomeScreen({ currentUser, navigation }) {
 
       {/* Pure Black Chat List Body */}
       <View style={styles.sheetBody}>
-        {/* Category Pills: Direct Message | Group | Community | General (Showing ONLY Unseen Counts) */}
         <View style={{ marginBottom: 14 }}>
           <ScrollView
             horizontal
@@ -712,7 +763,7 @@ export default function HomeScreen({ currentUser, navigation }) {
                 : activeTab === "GROUP"
                 ? "Groups"
                 : activeTab === "COMMUNITY"
-                ? "Communities"
+                ? "My Communities"
                 : "General"}
             </Text>
             {unpinnedChats.length === 0 ? (
@@ -723,6 +774,40 @@ export default function HomeScreen({ currentUser, navigation }) {
               unpinnedChats.map((item) => renderChatRow(item))
             )}
           </View>
+
+          {/* Discover Public Communities */}
+          {activeTab === "COMMUNITY" && publicCommunities.length > 0 && (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionHeader}>Discover Public Communities</Text>
+              {publicCommunities.map((comm) => (
+                <View key={comm.id} style={styles.chatRow}>
+                  <Image
+                    source={
+                      comm.photoUrl
+                        ? { uri: comm.photoUrl }
+                        : require("../../assets/icon.png")
+                    }
+                    style={styles.rowAvatar}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.rowName}>{comm.name}</Text>
+                    <Text style={styles.rowMsg} numberOfLines={1}>
+                      {comm.description || "Public Community"} •{" "}
+                      {(comm.participants || []).length} members
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.joinPublicBtn}
+                    onPress={() => joinPublicCommunity(comm)}
+                  >
+                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>
+                      Join
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
         </ScrollView>
       </View>
 
@@ -780,7 +865,7 @@ export default function HomeScreen({ currentUser, navigation }) {
         </TouchableOpacity>
       </HalfBottomSheet>
 
-      {/* FULL-PAGE Add Contact Screen (Full-Screen Camera QR + Select QR from Library + Edu ID) */}
+      {/* FULL-PAGE Add Contact Screen */}
       <Modal
         visible={addContactPage}
         animationType="slide"
@@ -835,14 +920,12 @@ export default function HomeScreen({ currentUser, navigation }) {
                 barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
                 onBarcodeScanned={({ data }) => handleStartChatWithUid(data)}
               />
-              {/* Viewfinder Frame Overlay */}
               <View style={styles.viewfinderOverlay} pointerEvents="none">
                 <View style={styles.viewfinderBox} />
                 <Text style={styles.viewfinderHint}>
                   Align friend's EduChat QR inside the frame
                 </Text>
               </View>
-
               <View style={styles.cameraBottomActions}>
                 <TouchableOpacity
                   style={styles.libraryQrBtn}
@@ -858,7 +941,7 @@ export default function HomeScreen({ currentUser, navigation }) {
           ) : (
             <View style={{ padding: 20, gap: 14 }}>
               <Text style={{ color: "#94A3B8", fontSize: 13 }}>
-                Enter your friend's unique Edu ID (found on their Profile tab):
+                Enter your friend's unique Edu ID:
               </Text>
               <TextInput
                 style={styles.fullInput}
@@ -887,7 +970,7 @@ export default function HomeScreen({ currentUser, navigation }) {
         </View>
       </Modal>
 
-      {/* FULL-PAGE Create Group / Community Screen (Dotted Circle + Description + Member & Special Admin Selection) */}
+      {/* FULL-PAGE Create Group / Community Screen (Contacts-Only Members + Public/Private Community) */}
       <Modal
         visible={!!createType}
         animationType="slide"
@@ -907,7 +990,6 @@ export default function HomeScreen({ currentUser, navigation }) {
           </View>
 
           <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
-            {/* Dotted Circle with + Icon instead of PFP text */}
             <TouchableOpacity
               onPress={pickRoomPfp}
               style={styles.dottedCirclePicker}
@@ -937,7 +1019,10 @@ export default function HomeScreen({ currentUser, navigation }) {
             />
 
             <TextInput
-              style={[styles.fullInput, { height: 84, textAlignVertical: "top" }]}
+              style={[
+                styles.fullInput,
+                { height: 80, textAlignVertical: "top" },
+              ]}
               placeholder="Set a description..."
               placeholderTextColor="#64748B"
               value={roomDesc}
@@ -945,73 +1030,110 @@ export default function HomeScreen({ currentUser, navigation }) {
               multiline
             />
 
-            <Text style={styles.memberSectionTitle}>
-              {createType === "GROUP"
-                ? `ADD MEMBERS (Minimum 2 required • Selected: ${selectedMembers.length})`
-                : `ADD MEMBERS (Optional • Selected: ${selectedMembers.length})`}
-            </Text>
-
-            {availableUsers.map((u) => {
-              const isAdded = selectedMembers.includes(u.firebaseUid);
-              const isSpecial = specialPosters.includes(u.firebaseUid);
-              return (
-                <View key={u.firebaseUid} style={styles.memberSelectRow}>
+            {/* Public vs Private Selector for Community */}
+            {createType === "COMMUNITY" && (
+              <View style={{ marginBottom: 14 }}>
+                <Text style={styles.memberSectionTitle}>COMMUNITY PRIVACY</Text>
+                <View style={{ flexDirection: "row", gap: 10 }}>
                   <TouchableOpacity
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      flex: 1,
-                      gap: 10,
-                    }}
-                    onPress={() => toggleMember(u.firebaseUid)}
+                    style={[
+                      styles.privacyCard,
+                      roomPrivacy === "PUBLIC" && styles.privacyCardActive,
+                    ]}
+                    onPress={() => setRoomPrivacy("PUBLIC")}
                   >
-                    <Image
-                      source={{ uri: u.photoUrl }}
-                      style={styles.memberAvatar}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.memberName}>{u.username}</Text>
-                      <Text style={styles.memberUid}>{u.customUid}</Text>
-                    </View>
+                    <Globe color="#FFFFFF" size={16} />
+                    <Text style={styles.privacyTitle}>Public</Text>
+                    <Text style={styles.privacySub}>Anyone can discover & join</Text>
                   </TouchableOpacity>
 
-                  {/* In Community, allow selecting Special People who can post messages */}
-                  {createType === "COMMUNITY" && isAdded && (
-                    <TouchableOpacity
-                      style={[
-                        styles.specialChip,
-                        isSpecial && styles.specialChipActive,
-                      ]}
-                      onPress={() => toggleSpecialPoster(u.firebaseUid)}
-                    >
-                      <ShieldCheck
-                        color={isSpecial ? "#FFFFFF" : "#0084FF"}
-                        size={14}
-                      />
-                      <Text
-                        style={{
-                          color: isSpecial ? "#FFFFFF" : "#0084FF",
-                          fontSize: 11,
-                          fontWeight: "700",
-                        }}
-                      >
-                        {isSpecial ? "Can Post" : "Allow Post"}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-
                   <TouchableOpacity
-                    onPress={() => toggleMember(u.firebaseUid)}
                     style={[
-                      styles.memberCheckCircle,
-                      isAdded && styles.memberCheckActive,
+                      styles.privacyCard,
+                      roomPrivacy === "PRIVATE" && styles.privacyCardActive,
                     ]}
+                    onPress={() => setRoomPrivacy("PRIVATE")}
                   >
-                    {isAdded && <Check color="#FFFFFF" size={14} />}
+                    <Lock color="#FFFFFF" size={16} />
+                    <Text style={styles.privacyTitle}>Private</Text>
+                    <Text style={styles.privacySub}>Invite or added members only</Text>
                   </TouchableOpacity>
                 </View>
-              );
-            })}
+              </View>
+            )}
+
+            <Text style={styles.memberSectionTitle}>
+              {createType === "GROUP"
+                ? `SELECT FROM YOUR CONTACTS (Min 2 • Selected: ${selectedMembers.length})`
+                : `ADD FROM CONTACTS (Optional • Selected: ${selectedMembers.length})`}
+            </Text>
+
+            {myContactUsers.length === 0 ? (
+              <Text style={{ color: "#64748B", fontSize: 13, marginBottom: 12 }}>
+                No contacts yet. Add friends via Edu ID or QR first!
+              </Text>
+            ) : (
+              myContactUsers.map((u) => {
+                const isAdded = selectedMembers.includes(u.firebaseUid);
+                const isSpecial = specialPosters.includes(u.firebaseUid);
+                return (
+                  <View key={u.firebaseUid} style={styles.memberSelectRow}>
+                    <TouchableOpacity
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        flex: 1,
+                        gap: 10,
+                      }}
+                      onPress={() => toggleMember(u.firebaseUid)}
+                    >
+                      <Image
+                        source={{ uri: u.photoUrl }}
+                        style={styles.memberAvatar}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.memberName}>{u.username}</Text>
+                        <Text style={styles.memberUid}>{u.customUid}</Text>
+                      </View>
+                    </TouchableOpacity>
+
+                    {createType === "COMMUNITY" && isAdded && (
+                      <TouchableOpacity
+                        style={[
+                          styles.specialChip,
+                          isSpecial && styles.specialChipActive,
+                        ]}
+                        onPress={() => toggleSpecialPoster(u.firebaseUid)}
+                      >
+                        <ShieldCheck
+                          color={isSpecial ? "#FFFFFF" : "#0084FF"}
+                          size={14}
+                        />
+                        <Text
+                          style={{
+                            color: isSpecial ? "#FFFFFF" : "#0084FF",
+                            fontSize: 11,
+                            fontWeight: "700",
+                          }}
+                        >
+                          {isSpecial ? "Can Post" : "Allow Post"}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+
+                    <TouchableOpacity
+                      onPress={() => toggleMember(u.firebaseUid)}
+                      style={[
+                        styles.memberCheckCircle,
+                        isAdded && styles.memberCheckActive,
+                      ]}
+                    >
+                      {isAdded && <Check color="#FFFFFF" size={14} />}
+                    </TouchableOpacity>
+                  </View>
+                );
+              })
+            )}
 
             <TouchableOpacity
               style={[styles.primaryBtn, { marginTop: 18 }]}
@@ -1029,6 +1151,15 @@ export default function HomeScreen({ currentUser, navigation }) {
           </ScrollView>
         </View>
       </Modal>
+
+      <ConfirmModal
+        visible={commPermNotice}
+        title="Community Permission Required"
+        message="Ask Head Admin (EDU-AMNIN) to grant you Community creation permission."
+        confirmText="OK"
+        onConfirm={() => setCommPermNotice(false)}
+        onCancel={() => setCommPermNotice(false)}
+      />
 
       <ConfirmModal
         visible={!!chatToDelete}
@@ -1063,11 +1194,7 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 32,
     borderBottomRightRadius: 32,
   },
-  topSearchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
+  topSearchRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   topSearchBox: {
     flex: 1,
     flexDirection: "row",
@@ -1077,12 +1204,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     height: 42,
   },
-  topSearchInput: {
-    flex: 1,
-    color: "#FFFFFF",
-    paddingLeft: 8,
-    fontSize: 13,
-  },
+  topSearchInput: { flex: 1, color: "#FFFFFF", paddingLeft: 8, fontSize: 13 },
   plusRotateBtn: {
     width: 42,
     height: 42,
@@ -1222,7 +1344,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
-  rowName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700", flex: 1 },
+  rowName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
   rowTime: { color: "#64748B", fontSize: 11, fontWeight: "600" },
   rowBottomLine: {
     flexDirection: "row",
@@ -1242,6 +1364,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
   },
   unreadPillText: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
+  joinPublicBtn: {
+    backgroundColor: "#0084FF",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
+  },
   sheetRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1293,6 +1421,8 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontSize: 12,
     fontWeight: "700",
+    marginBottom: 10,
+    borderRadius: 8,
   },
   viewfinderOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -1305,7 +1435,6 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: 2.5,
     borderColor: "#0084FF",
-    backgroundColor: "transparent",
   },
   viewfinderHint: {
     color: "#FFFFFF",
@@ -1366,6 +1495,21 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     marginBottom: 18,
   },
+  privacyCard: {
+    flex: 1,
+    backgroundColor: "#0B111A",
+    borderWidth: 1.5,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    padding: 12,
+    gap: 4,
+  },
+  privacyCardActive: {
+    backgroundColor: "#07192E",
+    borderColor: "#0084FF",
+  },
+  privacyTitle: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  privacySub: { color: "#94A3B8", fontSize: 11 },
   memberSectionTitle: {
     color: "#94A3B8",
     fontSize: 11,
