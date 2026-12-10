@@ -22,7 +22,6 @@ import {
   X,
   Download,
   Crop,
-  Type,
   PenTool,
   Send,
   Smile,
@@ -37,14 +36,39 @@ import {
   Undo2,
   MoreVertical,
   Edit3,
-  Check,
 } from "lucide-react-native";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../config/firebase";
-import { HalfBottomSheet } from "./BottomSheetModal";
+import { HalfBottomSheet, PinchZoomImage } from "./BottomSheetModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
+
+// Reliable Base64 loader for content://, file://, https://, and data: URIs on Android & iOS
+export const uriToBase64 = async (uri) => {
+  if (!uri) throw new Error("Missing image URI");
+  if (uri.startsWith("data:image")) {
+    return uri.replace(/^data:image\/\w+;base64,/, "");
+  }
+  if (uri.startsWith("http://") || uri.startsWith("https://")) {
+    const dest = FileSystem.cacheDirectory + `dl_${Date.now()}.jpg`;
+    const { uri: localUri } = await FileSystem.downloadAsync(uri, dest);
+    return await FileSystem.readAsStringAsync(localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+  }
+  try {
+    return await FileSystem.readAsStringAsync(uri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+  } catch {
+    const dest = FileSystem.cacheDirectory + `copy_${Date.now()}.jpg`;
+    await FileSystem.copyAsync({ from: uri, to: dest });
+    return await FileSystem.readAsStringAsync(dest, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+  }
+};
 
 const FONT_OPTIONS = [
   { label: "Aa", css: "sans-serif", weight: "700", style: "normal" },
@@ -71,7 +95,6 @@ const RAINBOW_STOPS = [
   "#EC4899",
 ];
 
-// Vertical Right-Edge Rainbow Color Slider matching WhatsApp Doodle & Text UI
 function VerticalRainbowSlider({ activeColor, onSelectColor }) {
   const barHeight = 230;
   const pickByY = (y) => {
@@ -127,8 +150,8 @@ const buildEditorHtml = (base64Img) => `
   img.src = "data:image/jpeg;base64,${base64Img}";
 
   let rotateDeg = 0;
-  let cropMode = 0; // 0=full, 1=square, 2=4:5
-  let mode = 'MOVE'; // 'MOVE' | 'DRAW'
+  let cropMode = 0;
+  let mode = 'MOVE';
   let brushColor = '#0084FF';
   let brushSize = 7;
   let strokes = [];
@@ -490,7 +513,7 @@ const VIEW_MODES = [
   { key: "TWICE", label: "2", limit: 2 },
 ];
 
-// 1. WhatsApp Camera Screen (Matching Screenshot 1000229918.jpg)
+// 1. WhatsApp Camera Modal
 export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGallery }) {
   const [facing, setFacing] = useState("back");
   const [flash, setFlash] = useState("off");
@@ -512,6 +535,9 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
       });
       if (photo?.base64) {
         onCaptured(photo.base64, photo.uri);
+      } else if (photo?.uri) {
+        const b64 = await uriToBase64(photo.uri);
+        onCaptured(b64, photo.uri);
       }
     } catch {}
   };
@@ -537,7 +563,6 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
           </View>
         )}
 
-        {/* Top Bar: X on left, Flash on right */}
         <View style={styles.camTopBar}>
           <TouchableOpacity onPress={onClose} style={styles.camCircleIcon}>
             <X color="#FFFFFF" size={22} />
@@ -554,7 +579,6 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
           </TouchableOpacity>
         </View>
 
-        {/* Bottom Bar: Gallery button left, Big Shutter center, Flip right */}
         <View style={styles.camBottomBar}>
           <TouchableOpacity onPress={onOpenGallery} style={styles.camSideBtn}>
             <ImageIcon color="#FFFFFF" size={22} />
@@ -576,7 +600,7 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
   );
 }
 
-// 2. WhatsApp Multi-Select Gallery Screen (Matching Screenshot 1000229920.jpg)
+// 2. WhatsApp Multi-Select Gallery Modal (Single click edits or multi-select sends)
 export function WhatsAppGalleryModal({
   visible,
   onClose,
@@ -606,14 +630,17 @@ export function WhatsAppGalleryModal({
         });
         setAssets(res.assets || []);
       } else {
-        // Fallback to system picker
         const res = await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ImagePicker.MediaTypeOptions.Images,
           allowsMultipleSelection: true,
           quality: 0.85,
         });
         if (!res.canceled && res.assets?.length) {
-          onSendAssets(res.assets, { caption: "", viewLimit: 0 });
+          if (res.assets.length === 1) {
+            onEditSingleAsset(res.assets[0]);
+          } else {
+            onSendAssets(res.assets, { caption: "", viewLimit: 0 });
+          }
         }
         onClose();
       }
@@ -633,7 +660,6 @@ export function WhatsAppGalleryModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.galContainer}>
-        {/* Top Bar: X | Recents | HD */}
         <View style={styles.galTopBar}>
           <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
             <X color="#FFFFFF" size={22} />
@@ -655,7 +681,6 @@ export function WhatsAppGalleryModal({
           </TouchableOpacity>
         </View>
 
-        {/* 4-Column Recent Photos Grid */}
         <FlatList
           data={assets}
           numColumns={4}
@@ -685,7 +710,6 @@ export function WhatsAppGalleryModal({
           }}
         />
 
-        {/* Bottom Caption & Send Bar when >= 1 Image Selected */}
         {selected.length > 0 && (
           <View style={styles.galBottomBar}>
             <ScrollView
@@ -695,11 +719,9 @@ export function WhatsAppGalleryModal({
               contentContainerStyle={{ gap: 6 }}
             >
               {selected.map((s) => (
-                <Image
-                  key={s.id}
-                  source={{ uri: s.uri }}
-                  style={styles.galMiniThumb}
-                />
+                <TouchableOpacity key={s.id} onPress={() => onEditSingleAsset(s)}>
+                  <Image source={{ uri: s.uri }} style={styles.galMiniThumb} />
+                </TouchableOpacity>
               ))}
             </ScrollView>
 
@@ -708,7 +730,7 @@ export function WhatsAppGalleryModal({
                 style={styles.galEditBtn}
                 onPress={() => onEditSingleAsset(selected[0])}
               >
-                <Edit3 color="#FFFFFF" size={18} />
+                <Edit3 color="#0084FF" size={18} />
               </TouchableOpacity>
 
               <View style={styles.galCaptionBox}>
@@ -755,7 +777,7 @@ export function WhatsAppGalleryModal({
   );
 }
 
-// 3. WhatsApp Image Editor Modal (Matching Screenshots 1000229921, 1000229922, 1000229923)
+// 3. WhatsApp-Style Image Editor Modal (Crop/Rotate, HD, Stickers, Aa Text, Doodle + Vertical Rainbow)
 export default function MediaEditorModal({
   visible,
   base64Image,
@@ -763,23 +785,19 @@ export default function MediaEditorModal({
   onClose,
   onSend,
 }) {
-  // Editor Mode: "PREVIEW" | "DOODLE" | "TEXT"
-  const [editorMode, setEditorMode] = useState("PREVIEW");
+  const [editorMode, setEditorMode] = useState("PREVIEW"); // "PREVIEW" | "DOODLE" | "TEXT"
   const [hdActive, setHdActive] = useState(false);
 
-  // Doodle State
   const [brushColor, setBrushColor] = useState("#0084FF");
   const [brushSizeIdx, setBrushSizeIdx] = useState(1);
 
-  // Text (Aa) State
   const [editingTextId, setEditingTextId] = useState(null);
   const [textInput, setTextInput] = useState("");
   const [textColor, setTextColor] = useState("#FFFFFF");
-  const [textBgStyle, setTextBgStyle] = useState(0); // 0=none, 1=black/white pill, 2=solid color pill
+  const [textBgStyle, setTextBgStyle] = useState(0);
   const [textFontIdx, setTextFontIdx] = useState(0);
   const [textAlign, setTextAlign] = useState("center");
 
-  // Stickers Drawer
   const [stickerOpen, setStickerOpen] = useState(false);
   const [emojiCatIdx, setEmojiCatIdx] = useState(0);
   const [publicPacks, setPublicPacks] = useState([]);
@@ -790,6 +808,13 @@ export default function MediaEditorModal({
   const [sending, setSending] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const webRef = useRef(null);
+
+  useEffect(() => {
+    if (visible) {
+      setEditorMode("PREVIEW");
+      setSending(false);
+    }
+  }, [visible]);
 
   useEffect(() => {
     return onSnapshot(collection(db, "sticker_packs"), (snap) => {
@@ -863,7 +888,6 @@ export default function MediaEditorModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        {/* TOP BAR CHANGES BY MODE (Matching Screenshots 1000229921, 1000229922, 1000229923) */}
         {editorMode === "PREVIEW" && (
           <View style={styles.topBar}>
             <TouchableOpacity onPress={onClose} style={styles.circleToolBtn}>
@@ -1045,7 +1069,6 @@ export default function MediaEditorModal({
           </View>
         )}
 
-        {/* Canvas Workspace */}
         <View style={{ flex: 1 }}>
           <WebView
             ref={webRef}
@@ -1074,7 +1097,6 @@ export default function MediaEditorModal({
             style={{ flex: 1, backgroundColor: "#000000" }}
           />
 
-          {/* Right-Edge Vertical Rainbow Color Slider in DOODLE and TEXT modes */}
           {(editorMode === "DOODLE" || editorMode === "TEXT") && (
             <VerticalRainbowSlider
               activeColor={editorMode === "DOODLE" ? brushColor : textColor}
@@ -1091,7 +1113,6 @@ export default function MediaEditorModal({
             />
           )}
 
-          {/* Live Overlay Text Input when in TEXT (Aa) mode (Matching Screenshot 1000229923.jpg) */}
           {editorMode === "TEXT" && (
             <View style={styles.liveTextOverlay}>
               <TextInput
@@ -1127,7 +1148,6 @@ export default function MediaEditorModal({
           )}
         </View>
 
-        {/* BOTTOM BAR CHANGES BY MODE */}
         {editorMode === "PREVIEW" && (
           <View style={styles.previewBottomWrap}>
             <View style={styles.captionPillRow}>
@@ -1214,10 +1234,7 @@ export default function MediaEditorModal({
                 return (
                   <TouchableOpacity
                     key={idx}
-                    style={[
-                      styles.aaCircle,
-                      active && styles.aaCircleActive,
-                    ]}
+                    style={[styles.aaCircle, active && styles.aaCircleActive]}
                     onPress={() => setTextFontIdx(idx)}
                   >
                     <Text
@@ -1237,7 +1254,6 @@ export default function MediaEditorModal({
           </View>
         )}
 
-        {/* Stickers & Hardcoded Emojis Sheet */}
         <HalfBottomSheet
           visible={stickerOpen}
           onClose={() => setStickerOpen(false)}
@@ -1334,13 +1350,14 @@ export default function MediaEditorModal({
   );
 }
 
-// 4. Clean Fullscreen Image Viewer (ONLY Image + Three Dots [Save, Delete for me, Unsend] + Pinch Zoom + Horizontal Swipe)
+// 4. Fullscreen Image Viewer (True Android+iOS 2-Finger Pinch Zoom + Swipe + WhatsApp Edit Button + 3-Dots)
 export function FullscreenImageViewerModal({
   visible,
   images = [],
   initialIndex = 0,
   currentUserId,
   onClose,
+  onEditImage,
   onSaveImage,
   onDeleteForMe,
   onUnsend,
@@ -1369,7 +1386,6 @@ export function FullscreenImageViewerModal({
   return (
     <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
       <View style={styles.viewerContainer}>
-        {/* Horizontal Paging FlatList for Smooth Swiping Between Chat Images */}
         <FlatList
           ref={listRef}
           data={images}
@@ -1390,53 +1406,44 @@ export function FullscreenImageViewerModal({
             setCurrentIndex(idx);
           }}
           renderItem={({ item }) => (
-            <View style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}>
-              <ScrollView
-                maximumZoomScale={4}
-                minimumZoomScale={1}
-                pinchGestureEnabled
-                bouncesZoom
-                onScrollEndDrag={(e) => {
-                  const z = e.nativeEvent.zoomScale || 1;
-                  setZoomed(z > 1.05);
-                }}
-                contentContainerStyle={styles.viewerSlide}
-              >
-                <TouchableOpacity
-                  activeOpacity={1}
-                  onPress={() => setHudVisible((v) => !v)}
-                >
-                  <Image
-                    source={{ uri: item.url }}
-                    style={{
-                      width: SCREEN_WIDTH,
-                      height: SCREEN_HEIGHT * 0.85,
-                    }}
-                    resizeMode="contain"
-                  />
-                </TouchableOpacity>
-              </ScrollView>
+            <View style={styles.viewerSlide}>
+              <PinchZoomImage
+                uri={item.url}
+                width={SCREEN_WIDTH}
+                height={SCREEN_HEIGHT * 0.86}
+                onSingleTap={() => setHudVisible((v) => !v)}
+                onZoomStateChange={(isZ) => setZoomed(isZ)}
+              />
             </View>
           )}
         />
 
-        {/* Minimal Top Overlay: ONLY X and Three Dots (•••) */}
         {hudVisible && (
           <View style={styles.viewerTopBar}>
             <TouchableOpacity onPress={onClose} style={styles.viewerIconBtn}>
               <X color="#FFFFFF" size={24} />
             </TouchableOpacity>
 
-            <TouchableOpacity
-              onPress={() => setMenuOpen(true)}
-              style={styles.viewerIconBtn}
-            >
-              <MoreVertical color="#FFFFFF" size={24} />
-            </TouchableOpacity>
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              {onEditImage && (
+                <TouchableOpacity
+                  onPress={() => onEditImage(activeItem)}
+                  style={styles.viewerIconBtn}
+                >
+                  <Edit3 color="#FFFFFF" size={20} />
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                onPress={() => setMenuOpen(true)}
+                style={styles.viewerIconBtn}
+              >
+                <MoreVertical color="#FFFFFF" size={24} />
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
-        {/* Three Dots Menu: ONLY Save, Delete for me, and Unsend */}
         <HalfBottomSheet
           visible={menuOpen}
           onClose={() => setMenuOpen(false)}
@@ -1487,7 +1494,6 @@ export function FullscreenImageViewerModal({
 }
 
 const styles = StyleSheet.create({
-  // Camera styles
   camContainer: { flex: 1, backgroundColor: "#000000" },
   camFallback: {
     flex: 1,
@@ -1549,8 +1555,6 @@ const styles = StyleSheet.create({
     borderRadius: 31,
     backgroundColor: "#FFFFFF",
   },
-
-  // Gallery styles
   galContainer: { flex: 1, backgroundColor: "#000000" },
   galTopBar: {
     paddingTop: 42,
@@ -1611,7 +1615,7 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     backgroundColor: "#000000",
     borderWidth: 1,
-    borderColor: "#1E293B",
+    borderColor: "#0084FF",
     justifyContent: "center",
     alignItems: "center",
   },
@@ -1647,8 +1651,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   galSendCountText: { color: "#000000", fontSize: 10, fontWeight: "800" },
-
-  // Editor styles
   container: { flex: 1, backgroundColor: "#000000" },
   topBar: {
     paddingTop: 42,
@@ -1846,11 +1848,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-
-  // Fullscreen Image Viewer styles
   viewerContainer: { flex: 1, backgroundColor: "#000000" },
   viewerSlide: {
-    flex: 1,
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
     justifyContent: "center",
     alignItems: "center",
     backgroundColor: "#000000",
