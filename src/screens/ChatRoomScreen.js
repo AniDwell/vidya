@@ -10,6 +10,7 @@ import {
   Modal,
   Animated,
   Switch,
+  Share,
   StyleSheet,
 } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
@@ -41,6 +42,7 @@ import {
   MessageSquare,
   ShieldCheck,
   BadgeCheck,
+  Share2,
 } from "lucide-react-native";
 import {
   collection,
@@ -68,18 +70,11 @@ import MediaEditorModal, {
   WhatsAppCameraModal,
   WhatsAppGalleryModal,
   FullscreenImageViewerModal,
+  uriToBase64Safe,
 } from "../components/MediaEditorModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
-const CHAT_THEMES = [
-  { name: "Electric Blue", color: "#0084FF" },
-  { name: "Crimson", color: "#EF4444" },
-  { name: "Emerald", color: "#10B981" },
-  { name: "Royal Violet", color: "#8B5CF6" },
-  { name: "Sunset Orange", color: "#F97316" },
-  { name: "Slate", color: "#3B82F6" },
-];
-
+const ACCENT = "#0084FF";
 const QUICK_REACT_BAR = ["❤️", "😂", "🔥", "👍", "😮"];
 const DEFAULT_REACT_STORAGE_KEY = "@educhat_default_doubletap_emoji";
 
@@ -125,46 +120,58 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState(null);
 
-  // Default double-tap emoji + Full hardcoded emoji picker
   const [defaultDoubleTapEmoji, setDefaultDoubleTapEmoji] = useState("❤️");
-  const [emojiPickerMode, setEmojiPickerMode] = useState(null); // "REACT" | "DEFAULT_SETTING" | null
+  const [emojiPickerMode, setEmojiPickerMode] = useState(null);
   const [emojiCategoryIdx, setEmojiCategoryIdx] = useState(0);
 
-  // Multi-select state
   const [selectedIds, setSelectedIds] = useState([]);
   const lastTapMap = useRef({});
 
-  // Scroll & Jump-to-Latest
   const flatListRef = useRef(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const prevMsgCount = useRef(0);
 
-  // Rotating + Icon & Slide-Up Attachment Drawer
+  // State-driven + Icon Tilt / Rotation (ALWAYS returns to 0deg when closed)
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  const attachRotate = useRef(new Animated.Value(0)).current;
-  const attachSlide = useRef(new Animated.Value(0)).current;
+  const attachAnim = useRef(new Animated.Value(0)).current;
 
-  // WhatsApp Camera, Multi-Select Gallery & Editor Modals
+  useEffect(() => {
+    Animated.spring(attachAnim, {
+      toValue: attachMenuOpen ? 1 : 0,
+      friction: 7,
+      tension: 90,
+      useNativeDriver: true,
+    }).start();
+  }, [attachMenuOpen]);
+
+  const attachSpin = attachAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "45deg"],
+  });
+
+  const attachTranslateY = attachAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [18, 0],
+  });
+
   const [cameraOpen, setCameraOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [editorBase64, setEditorBase64] = useState(null);
-
-  // Clean Fullscreen Image Viewer (ONLY Image + 3-Dots + Pinch Zoom + Swipe)
   const [viewerState, setViewerState] = useState({ visible: false, index: 0 });
 
-  // 3-Dots Quick Settings Sheet & Top-Bar Full Chat Details Modal
+  // Share Group / Community Link Sheet
+  const [shareLinkSheetOpen, setShareLinkSheetOpen] = useState(false);
+
   const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoTab, setInfoTab] = useState("MEDIA");
   const [mediaToDelete, setMediaToDelete] = useState(null);
 
-  // Community Comments Sheet
   const [commentMsg, setCommentMsg] = useState(null);
   const [commentsList, setCommentsList] = useState([]);
   const [commentInput, setCommentInput] = useState("");
 
-  // Forward Sheet, Stickers, Syllabus Link, PFP Viewer
   const [forwardMessages, setForwardMessages] = useState([]);
   const [myChats, setMyChats] = useState([]);
   const [stickerSheetOpen, setStickerSheetOpen] = useState(false);
@@ -177,17 +184,18 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
   const [pfpModal, setPfpModal] = useState({ visible: false, url: "", name: "" });
 
-  const themeColor = chatMeta?.themeColor || "#0084FF";
-
-  // Group & Community Permissions
   const isGroupOwner = (chatMeta?.adminId || adminId) === currentUser.firebaseUid;
-  const groupAdminsList = chatMeta?.groupAdmins || [chatMeta?.adminId || adminId];
+  const groupAdminsList = chatMeta?.groupAdmins || [
+    chatMeta?.adminId || adminId,
+  ];
   const isGroupAdmin =
     isGroupOwner || groupAdminsList.includes(currentUser.firebaseUid);
   const isGroupRestricted =
     type === "GROUP" && !!chatMeta?.onlyAdminsCanSend && !isGroupAdmin;
 
-  const specialPosters = chatMeta?.specialAdmins || [chatMeta?.adminId || adminId];
+  const specialPosters = chatMeta?.specialAdmins || [
+    chatMeta?.adminId || adminId,
+  ];
   const isCommunityReadOnly =
     type === "COMMUNITY" &&
     (chatMeta?.adminId || adminId) !== currentUser.firebaseUid &&
@@ -199,7 +207,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     const confirmed = messages.filter(
       (m) => !m.deletedFor?.[currentUser.firebaseUid]
     );
-    return [...confirmed, ...pendingMessages];
+    const confirmedClientIds = new Set(
+      confirmed.map((m) => m.clientId).filter(Boolean)
+    );
+    const stillUploading = pendingMessages.filter(
+      (p) => !confirmedClientIds.has(p.clientId)
+    );
+    return [...confirmed, ...stillUploading];
   }, [messages, pendingMessages, currentUser.firebaseUid]);
 
   const isMultiSelectMode = selectedIds.length > 0;
@@ -208,7 +222,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       ? visibleMessages.find((m) => m.id === selectedIds[0])
       : null;
 
-  // All chat images flattened for smooth horizontal swipe in FullscreenImageViewerModal
   const allChatViewerImages = useMemo(() => {
     const out = [];
     visibleMessages.forEach((m) => {
@@ -263,32 +276,43 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     return onSnapshot(doc(db, "users", currentUser.firebaseUid), (snap) => {
       if (snap.exists()) setBookmarks(snap.data().bookmarks || []);
     });
-  }, []);
+  }, [currentUser.firebaseUid]);
 
   useEffect(() => {
     const q = query(
       collection(db, "chats", chatId, "messages"),
       orderBy("createdAt", "asc")
     );
-    return onSnapshot(q, (snap) => {
+    return onSnapshot(q, { includeMetadataChanges: true }, (snap) => {
       const list = snap.docs.map((d) => ({
         id: d.id,
-        status: "sent",
         ...d.data(),
+        status: d.metadata.hasPendingWrites ? "sending" : "sent",
       }));
       setMessages(list);
 
-      updateDoc(doc(db, "chats", chatId), {
-        [`seenBy.${currentUser.firebaseUid}`]: Date.now(),
-        [`unreadCounts.${currentUser.firebaseUid}`]: 0,
-      }).catch(() => {});
+      const syncedClientIds = new Set(
+        list.map((m) => m.clientId).filter(Boolean)
+      );
+      if (syncedClientIds.size > 0) {
+        setPendingMessages((prev) =>
+          prev.filter((p) => !syncedClientIds.has(p.clientId))
+        );
+      }
+
+      if (!snap.metadata.hasPendingWrites) {
+        updateDoc(doc(db, "chats", chatId), {
+          [`seenBy.${currentUser.firebaseUid}`]: Date.now(),
+          [`unreadCounts.${currentUser.firebaseUid}`]: 0,
+        }).catch(() => {});
+      }
 
       if (list.length > prevMsgCount.current) {
         const last = list[list.length - 1];
         if (last?.senderId === currentUser.firebaseUid || isAtBottom) {
           setTimeout(
             () => flatListRef.current?.scrollToEnd({ animated: true }),
-            80
+            60
           );
           setHasNewBelow(false);
         } else {
@@ -297,7 +321,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       }
       prevMsgCount.current = list.length;
     });
-  }, [chatId, isAtBottom]);
+  }, [chatId, isAtBottom, currentUser.firebaseUid]);
 
   useEffect(() => {
     if (!commentMsg) return;
@@ -318,7 +342,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     return onSnapshot(q, (snap) => {
       setMyChats(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
-  }, []);
+  }, [currentUser.firebaseUid]);
 
   useEffect(() => {
     return onSnapshot(collection(db, "sticker_packs"), (snap) => {
@@ -331,50 +355,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       setAllSyllabus(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
   }, []);
-
-  const toggleAttachMenu = () => {
-    const next = !attachMenuOpen;
-    setAttachMenuOpen(next);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Animated.parallel([
-      Animated.timing(attachRotate, {
-        toValue: next ? 1 : 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.timing(attachSlide, {
-        toValue: next ? 1 : 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const closeAttachMenu = () => {
-    setAttachMenuOpen(false);
-    Animated.parallel([
-      Animated.timing(attachRotate, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-      Animated.timing(attachSlide, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const attachSpin = attachRotate.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0deg", "45deg"],
-  });
-
-  const attachTranslateY = attachSlide.interpolate({
-    inputRange: [0, 1],
-    outputRange: [20, 0],
-  });
 
   const handleTyping = (val) => {
     setText(val);
@@ -401,13 +381,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), updates).catch(() => {});
   };
 
-  // Instant optimistic send helper ("Sending..." -> "Sent")
   const sendWithOptimisticStatus = async ({
     localPreviewPayload,
     uploadFn,
     previewText,
   }) => {
-    const tempId = `pending_${Date.now()}_${Math.random()}`;
+    const clientId = `cid_${Date.now()}_${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
     const currentReply = replyTo
       ? {
           id: replyTo.id,
@@ -416,37 +397,41 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }
       : null;
 
-    const tempMsg = {
-      id: tempId,
-      senderId: currentUser.firebaseUid,
-      senderName: currentUser.username,
-      senderPhoto: currentUser.photoUrl,
-      replyTo: currentReply,
-      reactions: {},
-      viewLimit: 0,
-      viewedBy: {},
-      commentCount: 0,
-      pinned: false,
-      createdAt: Date.now(),
-      status: "sending",
-      ...localPreviewPayload,
-    };
-
-    setPendingMessages((prev) => [...prev, tempMsg]);
     setText("");
     setReplyTo(null);
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 60);
 
-    try {
-      const uploadedFields = uploadFn ? await uploadFn() : {};
-      await addDoc(collection(db, "chats", chatId, "messages"), {
-        text: tempMsg.text || "",
+    if (uploadFn) {
+      const tempMsg = {
+        id: clientId,
+        clientId,
         senderId: currentUser.firebaseUid,
         senderName: currentUser.username,
         senderPhoto: currentUser.photoUrl,
         replyTo: currentReply,
         reactions: {},
-        viewLimit: tempMsg.viewLimit || 0,
+        viewLimit: 0,
+        viewedBy: {},
+        commentCount: 0,
+        pinned: false,
+        createdAt: Date.now(),
+        status: "sending",
+        ...localPreviewPayload,
+      };
+      setPendingMessages((prev) => [...prev, tempMsg]);
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 50);
+    }
+
+    try {
+      const uploadedFields = uploadFn ? await uploadFn() : {};
+      await addDoc(collection(db, "chats", chatId, "messages"), {
+        clientId,
+        text: localPreviewPayload.text || "",
+        senderId: currentUser.firebaseUid,
+        senderName: currentUser.username,
+        senderPhoto: currentUser.photoUrl,
+        replyTo: currentReply,
+        reactions: {},
+        viewLimit: localPreviewPayload.viewLimit || 0,
         viewedBy: {},
         commentCount: 0,
         pinned: false,
@@ -455,8 +440,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         ...uploadedFields,
       });
       await bumpMeta(previewText);
-    } finally {
-      setPendingMessages((prev) => prev.filter((p) => p.id !== tempId));
+    } catch {
+      setPendingMessages((prev) => prev.filter((p) => p.clientId !== clientId));
     }
   };
 
@@ -466,6 +451,53 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await sendWithOptimisticStatus({
       localPreviewPayload: { text: clean, ...extra },
       previewText: extra.stickerUrl ? "Sent a sticker" : clean,
+    });
+  };
+
+  // Share Group / Community Invite Link (External OS Share + In-App Joinable Card)
+  const inviteLinkUrl = `educhat://join/${chatId}`;
+
+  const shareInviteExternally = async () => {
+    const label = type === "GROUP" ? "Group" : "Community";
+    await Share.share({
+      message: `Join my EduChat ${label} "${title}"!\nInvite Link: ${inviteLinkUrl}\nInvite Code: ${chatId}`,
+    });
+    setShareLinkSheetOpen(false);
+  };
+
+  const sendInviteLinkToChats = async (chosenChats) => {
+    const label = type === "GROUP" ? "Group" : "Community";
+    for (const targetChat of chosenChats) {
+      await addDoc(collection(db, "chats", targetChat.id, "messages"), {
+        text: `Join ${label}: ${title}`,
+        inviteChatId: chatId,
+        inviteRoomType: type,
+        inviteName: title,
+        inviteLink: inviteLinkUrl,
+        senderId: currentUser.firebaseUid,
+        senderName: currentUser.username,
+        senderPhoto: currentUser.photoUrl,
+        reactions: {},
+        pinned: false,
+        createdAt: Date.now(),
+      });
+      await updateDoc(doc(db, "chats", targetChat.id), {
+        lastMessage: `Shared ${label} invite: ${title}`,
+        updatedAt: Date.now(),
+      });
+    }
+    setShareLinkSheetOpen(false);
+  };
+
+  const handleJoinInvitedRoom = async (msg) => {
+    if (!msg?.inviteChatId) return;
+    await updateDoc(doc(db, "chats", msg.inviteChatId), {
+      participants: arrayUnion(currentUser.firebaseUid),
+    }).catch(() => {});
+    navigation.navigate("ChatRoom", {
+      chatId: msg.inviteChatId,
+      title: msg.inviteName || "Joined Room",
+      type: msg.inviteRoomType || "GROUP",
     });
   };
 
@@ -518,6 +550,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
+  // Clicking an image opens FullscreenImageViewerModal first
   const handleOpenImageViewer = async (msg, clickedUrl) => {
     if (isMultiSelectMode) {
       toggleMessageSelection(msg.id);
@@ -542,6 +575,15 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
+  // Triggered when tapping the Pencil/Edit icon inside FullscreenImageViewerModal
+  const handleEditFromViewer = async (viewerItem) => {
+    if (!viewerItem?.url) return;
+    try {
+      const b64 = await uriToBase64Safe(viewerItem.url);
+      if (b64) setEditorBase64(b64);
+    } catch {}
+  };
+
   const handleViewerSaveImage = async (item) => {
     if (!item?.url) return;
     try {
@@ -555,14 +597,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const handleViewerDeleteForMe = async (item) => {
-    if (!item?.id || item.id.startsWith("pending_")) return;
+    if (!item?.id || item.id.startsWith("cid_")) return;
     await updateDoc(doc(db, "chats", chatId, "messages", item.id), {
       [`deletedFor.${currentUser.firebaseUid}`]: true,
     }).catch(() => {});
   };
 
   const handleViewerUnsend = async (item) => {
-    if (!item?.id || item.id.startsWith("pending_")) return;
+    if (!item?.id || item.id.startsWith("cid_")) return;
     await deleteDoc(doc(db, "chats", chatId, "messages", item.id)).catch(
       () => {}
     );
@@ -587,7 +629,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const toggleMessageSelection = (msgId) => {
-    if (msgId.startsWith("pending_")) return;
+    if (msgId.startsWith("cid_")) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedIds((prev) =>
       prev.includes(msgId) ? prev.filter((x) => x !== msgId) : [...prev, msgId]
@@ -624,7 +666,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const applyReaction = async (msg, emoji) => {
-    if (!msg || msg.id.startsWith("pending_")) return;
+    if (!msg || msg.id.startsWith("cid_")) return;
     await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
       [`reactions.${currentUser.firebaseUid}`]: emoji,
     });
@@ -657,6 +699,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           bookId: m.bookId || null,
           bookTitle: m.bookTitle || null,
           bookCover: m.bookCover || null,
+          inviteChatId: m.inviteChatId || null,
+          inviteName: m.inviteName || null,
+          inviteRoomType: m.inviteRoomType || null,
           forwarded: true,
           senderId: currentUser.firebaseUid,
           senderName: currentUser.username,
@@ -690,10 +735,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), {
       [`${field}.${currentUser.firebaseUid}`]: !val,
     });
-  };
-
-  const updateChatTheme = async (hex) => {
-    await updateDoc(doc(db, "chats", chatId), { themeColor: hex });
   };
 
   const saveGroupRules = async () => {
@@ -766,9 +807,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     <View style={styles.container}>
       <ChatWallpaperSvg />
 
-      {/* Top Bar */}
+      {/* Clean Dark Top Header */}
       {isMultiSelectMode ? (
-        <View style={[styles.selectHeader, { borderBottomColor: themeColor }]}>
+        <View style={styles.selectHeader}>
           <TouchableOpacity
             onPress={() => setSelectedIds([])}
             style={{ padding: 6 }}
@@ -802,7 +843,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     setSelectedIds([]);
                   }}
                 >
-                  <Pin color={themeColor} size={20} />
+                  <Pin color={ACCENT} size={20} />
                 </TouchableOpacity>
               </>
             )}
@@ -814,7 +855,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 setForwardMessages(msgs);
               }}
             >
-              <Forward color={themeColor} size={21} />
+              <Forward color={ACCENT} size={21} />
             </TouchableOpacity>
             <TouchableOpacity onPress={deleteSelectedMessages}>
               <Trash2 color="#EF4444" size={21} />
@@ -822,7 +863,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </View>
         </View>
       ) : (
-        <View style={[styles.curvedHeader, { backgroundColor: themeColor }]}>
+        <View style={styles.darkHeader}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={styles.headerIconBtn}
@@ -847,15 +888,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
 
             <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 5 }}
+              >
                 <Text style={styles.headerTitle} numberOfLines={1}>
                   {title}
                 </Text>
                 {otherUserLive?.isVerified && (
-                  <BadgeCheck color="#FFFFFF" fill="#0084FF" size={16} />
+                  <BadgeCheck color={ACCENT} size={16} />
                 )}
               </View>
-              <Text style={styles.headerSub} numberOfLines={1}>
+              <Text
+                style={[
+                  styles.headerSub,
+                  isOnlineNow && { color: "#22C55E" },
+                  activeTypers.length > 0 && { color: ACCENT },
+                ]}
+                numberOfLines={1}
+              >
                 {statusText}
               </Text>
             </View>
@@ -883,7 +933,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </TouchableOpacity>
           ))}
           <TouchableOpacity
-            style={[styles.plusReactBtn, { backgroundColor: themeColor }]}
+            style={styles.plusReactBtn}
             onPress={() => setEmojiPickerMode("REACT")}
           >
             <Plus color="#FFFFFF" size={18} />
@@ -901,7 +951,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           {linkedSyllabusItems.map((item) => (
             <TouchableOpacity
               key={item.id}
-              style={[styles.syllabusPill, { borderColor: themeColor }]}
+              style={styles.syllabusPill}
               onPress={() =>
                 navigation.navigate("MainTabs", {
                   screen: "Syllabus",
@@ -909,7 +959,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 })
               }
             >
-              <BookOpen color={themeColor} size={14} />
+              <BookOpen color={ACCENT} size={14} />
               <Text style={styles.syllabusPillText}>{item.title}</Text>
             </TouchableOpacity>
           ))}
@@ -919,7 +969,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Pinned Banner */}
       {pinnedMessages.length > 0 && (
         <View style={styles.pinnedBar}>
-          <Pin color={themeColor} size={14} />
+          <Pin color={ACCENT} size={14} />
           <Text style={styles.pinnedText} numberOfLines={1}>
             Pinned: {pinnedMessages[pinnedMessages.length - 1].text || "Media"}
           </Text>
@@ -930,7 +980,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       <FlatList
         ref={flatListRef}
         data={visibleMessages}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => item.clientId || item.id}
         contentContainerStyle={{ padding: 14, paddingBottom: 24 }}
         onScroll={(e) => {
           const { layoutMeasurement, contentOffset, contentSize } =
@@ -970,7 +1020,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               friction={1.6}
               renderLeftActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Reply color={themeColor} size={20} />
+                  <Reply color={ACCENT} size={20} />
                 </View>
               )}
               onSwipeableLeftOpen={() => {
@@ -979,7 +1029,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
               renderRightActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Forward color={themeColor} size={20} />
+                  <Forward color={ACCENT} size={20} />
                 </View>
               )}
               onSwipeableRightOpen={() => {
@@ -1012,8 +1062,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       style={[
                         styles.rowCheck,
                         isSelected && {
-                          backgroundColor: themeColor,
-                          borderColor: themeColor,
+                          backgroundColor: ACCENT,
+                          borderColor: ACCENT,
                         },
                       ]}
                     >
@@ -1047,9 +1097,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     <View
                       style={[
                         styles.bubble,
-                        isMe
-                          ? [styles.myBubble, { backgroundColor: themeColor }]
-                          : styles.otherBubble,
+                        isMe ? styles.myBubble : styles.otherBubble,
                         item.stickerUrl && {
                           backgroundColor: "transparent",
                           borderWidth: 0,
@@ -1071,11 +1119,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         <Text style={styles.forwardedLabel}>Forwarded</Text>
                       )}
                       {!isMe && type !== "DIRECT" && (
-                        <Text
-                          style={[styles.senderName, { color: themeColor }]}
-                        >
-                          {item.senderName}
-                        </Text>
+                        <Text style={styles.senderName}>{item.senderName}</Text>
                       )}
 
                       {item.replyTo && (
@@ -1096,7 +1140,26 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         />
                       )}
 
-                      {/* Shared Whole Book OR Single Chapter Card */}
+                      {/* Joinable Group / Community Link Card */}
+                      {item.inviteChatId && (
+                        <View style={styles.inviteLinkCard}>
+                          <Text style={styles.inviteLinkTag}>
+                            {item.inviteRoomType || "ROOM"} INVITE LINK
+                          </Text>
+                          <Text style={styles.inviteLinkTitle}>
+                            {item.inviteName}
+                          </Text>
+                          <TouchableOpacity
+                            style={styles.inviteJoinBtn}
+                            onPress={() => handleJoinInvitedRoom(item)}
+                          >
+                            <Text style={styles.inviteJoinText}>
+                              Join {item.inviteRoomType === "COMMUNITY" ? "Community" : "Group"}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+
                       {item.bookId && (
                         <TouchableOpacity
                           style={styles.bookBubbleCard}
@@ -1125,12 +1188,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               >
                                 {item.bookTitle}
                               </Text>
-                              <Text
-                                style={[
-                                  styles.bookBubbleSub,
-                                  { color: themeColor },
-                                ]}
-                              >
+                              <Text style={styles.bookBubbleSub}>
                                 {item.wholeBook
                                   ? "Tap to view full book"
                                   : "Tap to read chapter"}
@@ -1141,10 +1199,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               style={{ padding: 6 }}
                             >
                               <Bookmark
-                                color={themeColor}
+                                color={ACCENT}
                                 fill={
                                   bookmarks.includes(item.bookId)
-                                    ? themeColor
+                                    ? ACCENT
                                     : "none"
                                 }
                                 size={18}
@@ -1227,7 +1285,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         ))
                       )}
 
-                      {item.text ? (
+                      {item.text && !item.inviteChatId ? (
                         <Text style={styles.msgText}>{item.text}</Text>
                       ) : null}
 
@@ -1260,12 +1318,11 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       </TouchableOpacity>
                     )}
 
-                    {/* Instant Sending... -> Sent / Seen Status Label */}
                     {isMe && (isPending || isLastMessage) && (
                       <Text
                         style={[
                           styles.statusReceiptLabel,
-                          isPending && { color: themeColor },
+                          isPending && { color: ACCENT },
                         ]}
                       >
                         {isPending
@@ -1286,23 +1343,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Jump-to-Latest Down Arrow */}
       {(!isAtBottom || hasNewBelow) && (
         <TouchableOpacity
-          style={[styles.jumpDownBtn, { borderColor: themeColor }]}
+          style={styles.jumpDownBtn}
           onPress={() => {
             flatListRef.current?.scrollToEnd({ animated: true });
             setHasNewBelow(false);
           }}
         >
           <ChevronDown color="#FFFFFF" size={22} />
-          {hasNewBelow && (
-            <View style={[styles.newDot, { backgroundColor: themeColor }]} />
-          )}
+          {hasNewBelow && <View style={styles.newDot} />}
         </TouchableOpacity>
       )}
 
       {/* Reply Bar */}
       {replyTo && (
         <View style={styles.replyingBar}>
-          <Text style={{ color: themeColor, fontSize: 12 }} numberOfLines={1}>
+          <Text style={{ color: ACCENT, fontSize: 12 }} numberOfLines={1}>
             Replying to {replyTo.senderName}: {replyTo.text || "Media"}
           </Text>
           <TouchableOpacity onPress={() => setReplyTo(null)}>
@@ -1311,69 +1366,76 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Slide-Up Options Floating Above Rotating + Icon */}
+      {/* Transparent Backdrop + Slide-Up Menu when + is open so tapping anywhere resets + back to 0° */}
       {attachMenuOpen && !isInputLocked && (
-        <Animated.View
-          style={[
-            styles.slideUpAttachMenu,
-            {
-              opacity: attachSlide,
-              transform: [{ translateY: attachTranslateY }],
-            },
-          ]}
-        >
+        <>
           <TouchableOpacity
-            style={styles.attachOptionRow}
-            onPress={() => {
-              closeAttachMenu();
-              setCameraOpen(true);
-            }}
-          >
-            <Camera color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Camera</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.attachOptionRow}
-            onPress={() => {
-              closeAttachMenu();
-              setGalleryOpen(true);
-            }}
-          >
-            <ImageIcon color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Gallery</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => setAttachMenuOpen(false)}
+          />
+          <Animated.View
             style={[
-              styles.attachOptionRow,
-              type !== "COMMUNITY" && { borderBottomWidth: 0 },
+              styles.slideUpAttachMenu,
+              {
+                opacity: attachAnim,
+                transform: [{ translateY: attachTranslateY }],
+              },
             ]}
-            onPress={() => {
-              closeAttachMenu();
-              setStickerSheetOpen(true);
-            }}
           >
-            <Smile color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Stickers</Text>
-          </TouchableOpacity>
-
-          {type === "COMMUNITY" && (
             <TouchableOpacity
-              style={[styles.attachOptionRow, { borderBottomWidth: 0 }]}
+              style={styles.attachOptionRow}
               onPress={() => {
-                closeAttachMenu();
-                setSyllabusLinkSheet(true);
+                setAttachMenuOpen(false);
+                setCameraOpen(true);
               }}
             >
-              <Link2 color={themeColor} size={18} />
-              <Text style={styles.attachOptionText}>Link Syllabus</Text>
+              <Camera color={ACCENT} size={18} />
+              <Text style={styles.attachOptionText}>Camera</Text>
             </TouchableOpacity>
-          )}
-        </Animated.View>
+
+            <TouchableOpacity
+              style={styles.attachOptionRow}
+              onPress={() => {
+                setAttachMenuOpen(false);
+                setGalleryOpen(true);
+              }}
+            >
+              <ImageIcon color={ACCENT} size={18} />
+              <Text style={styles.attachOptionText}>Gallery</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.attachOptionRow,
+                type !== "COMMUNITY" && { borderBottomWidth: 0 },
+              ]}
+              onPress={() => {
+                setAttachMenuOpen(false);
+                setStickerSheetOpen(true);
+              }}
+            >
+              <Smile color={ACCENT} size={18} />
+              <Text style={styles.attachOptionText}>Stickers</Text>
+            </TouchableOpacity>
+
+            {type === "COMMUNITY" && (
+              <TouchableOpacity
+                style={[styles.attachOptionRow, { borderBottomWidth: 0 }]}
+                onPress={() => {
+                  setAttachMenuOpen(false);
+                  setSyllabusLinkSheet(true);
+                }}
+              >
+                <Link2 color={ACCENT} size={18} />
+                <Text style={styles.attachOptionText}>Link Syllabus</Text>
+              </TouchableOpacity>
+            )}
+          </Animated.View>
+        </>
       )}
 
-      {/* Bottom Input Bar OR Admin-Only Locked Banner */}
+      {/* Bottom Input Bar */}
       {isInputLocked ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
@@ -1386,7 +1448,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         <View style={styles.inputRow}>
           <TouchableOpacity
             style={styles.plusCircleBtn}
-            onPress={toggleAttachMenu}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setAttachMenuOpen((prev) => !prev);
+            }}
           >
             <Animated.View style={{ transform: [{ rotate: attachSpin }] }}>
               <Plus color="#FFFFFF" size={20} />
@@ -1410,7 +1475,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </View>
 
           <TouchableOpacity
-            style={[styles.sendBtn, { backgroundColor: themeColor }]}
+            style={styles.sendBtn}
             onPress={() => sendTextOrSticker()}
           >
             <CustomSendSvg />
@@ -1418,12 +1483,27 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* 3-Dots Quick Chat Settings Sheet (ONLY place for Change Double-Tap Reaction Emoji) */}
+      {/* 3-Dots Quick Chat Settings Sheet */}
       <HalfBottomSheet
         visible={dotsMenuOpen}
         onClose={() => setDotsMenuOpen(false)}
         title="Quick Chat Settings"
       >
+        {(type === "GROUP" || type === "COMMUNITY") && (
+          <TouchableOpacity
+            style={styles.sheetRow}
+            onPress={() => {
+              setDotsMenuOpen(false);
+              setShareLinkSheetOpen(true);
+            }}
+          >
+            <Share2 color={ACCENT} size={20} />
+            <Text style={styles.sheetRowText}>
+              Share {type === "GROUP" ? "Group" : "Community"} Link
+            </Text>
+          </TouchableOpacity>
+        )}
+
         <TouchableOpacity
           style={styles.sheetRow}
           onPress={() => {
@@ -1431,7 +1511,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <Pin color={themeColor} size={20} />
+          <Pin color={ACCENT} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
               ? "Unpin Chat"
@@ -1446,7 +1526,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <BellOff color={themeColor} size={20} />
+          <BellOff color={ACCENT} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.mutedBy?.[currentUser.firebaseUid]
               ? "Unmute Messages"
@@ -1461,7 +1541,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <FolderInput color={themeColor} size={20} />
+          <FolderInput color={ACCENT} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.generalBy?.[currentUser.firebaseUid]
               ? "Move to Primary"
@@ -1482,6 +1562,32 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </Text>
         </TouchableOpacity>
       </HalfBottomSheet>
+
+      {/* Share Group / Community Invite Link Sheet */}
+      <InstagramShareSheet
+        visible={shareLinkSheetOpen}
+        onClose={() => setShareLinkSheetOpen(false)}
+        title={`Share ${type === "GROUP" ? "Group" : "Community"} Link`}
+        chats={myChats}
+        currentUserId={currentUser.firebaseUid}
+        onSendToSelected={sendInviteLinkToChats}
+        topExtra={
+          <TouchableOpacity
+            style={styles.externalLinkBtn}
+            onPress={shareInviteExternally}
+          >
+            <Link2 color={ACCENT} size={18} />
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
+                Share Link via Other Apps
+              </Text>
+              <Text style={{ color: "#94A3B8", fontSize: 11 }} numberOfLines={1}>
+                {inviteLinkUrl}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        }
+      />
 
       {/* Hardcoded Full Emoji Picker */}
       <HalfBottomSheet
@@ -1504,8 +1610,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               style={[
                 styles.catPill,
                 emojiCategoryIdx === idx && {
-                  backgroundColor: themeColor,
-                  borderColor: themeColor,
+                  backgroundColor: ACCENT,
+                  borderColor: ACCENT,
                 },
               ]}
               onPress={() => setEmojiCategoryIdx(idx)}
@@ -1572,7 +1678,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             onChangeText={setCommentInput}
           />
           <TouchableOpacity
-            style={[styles.commentPostBtn, { backgroundColor: themeColor }]}
+            style={styles.commentPostBtn}
             onPress={postCommunityComment}
           >
             <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
@@ -1582,106 +1688,84 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       </HalfBottomSheet>
 
-      {/* Top-Bar Click: Curved Theme Card Chat Details + Group Rules/Admins + Members List + Shared Media/Links/Books */}
+      {/* Chat Details Modal (Clean Dark Header — NO Blue Card & NO Theme Picker) */}
       <Modal
         visible={infoOpen}
         animationType="slide"
         onRequestClose={() => setInfoOpen(false)}
       >
         <View style={styles.infoContainer}>
-          <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
-            <View
-              style={[
-                styles.infoCurvedHero,
-                { backgroundColor: themeColor },
-              ]}
+          <View style={styles.infoTopBar}>
+            <TouchableOpacity
+              onPress={() => setInfoOpen(false)}
+              style={{ padding: 6 }}
             >
-              <View style={styles.infoTopNav}>
-                <TouchableOpacity
-                  onPress={() => setInfoOpen(false)}
-                  style={{ padding: 6 }}
-                >
-                  <ArrowLeft color="#FFFFFF" size={22} />
-                </TouchableOpacity>
-                <Text style={styles.infoHeaderTitle}>Chat Settings & Media</Text>
-              </View>
+              <ArrowLeft color="#FFFFFF" size={22} />
+            </TouchableOpacity>
+            <Text style={styles.infoHeaderTitle}>Chat Settings & Media</Text>
+          </View>
 
-              <View style={{ alignItems: "center", marginTop: 6 }}>
-                <TouchableOpacity
-                  onPress={() =>
-                    otherPhoto &&
-                    setPfpModal({
-                      visible: true,
-                      url: otherPhoto,
-                      name: title,
-                    })
+          <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
+            <View style={styles.infoDarkHero}>
+              <TouchableOpacity
+                onPress={() =>
+                  otherPhoto &&
+                  setPfpModal({
+                    visible: true,
+                    url: otherPhoto,
+                    name: title,
+                  })
+                }
+              >
+                <Image
+                  source={
+                    otherPhoto
+                      ? { uri: otherPhoto }
+                      : require("../../assets/icon.png")
                   }
-                >
-                  <Image
-                    source={
-                      otherPhoto
-                        ? { uri: otherPhoto }
-                        : require("../../assets/icon.png")
-                    }
-                    style={styles.bigPfp}
-                  />
-                </TouchableOpacity>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <Text style={styles.infoName}>{title}</Text>
-                  {otherUserLive?.isVerified && (
-                    <BadgeCheck color="#FFFFFF" fill="#0084FF" size={20} />
-                  )}
-                </View>
-                <Text style={styles.infoSub}>{statusText}</Text>
-                {chatMeta?.description ? (
-                  <Text style={styles.infoDesc}>{chatMeta.description}</Text>
-                ) : null}
+                  style={styles.bigPfp}
+                />
+              </TouchableOpacity>
+              <View
+                style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+              >
+                <Text style={styles.infoName}>{title}</Text>
+                {otherUserLive?.isVerified && (
+                  <BadgeCheck color={ACCENT} size={20} />
+                )}
               </View>
+              <Text
+                style={[styles.infoSub, isOnlineNow && { color: "#22C55E" }]}
+              >
+                {statusText}
+              </Text>
+              {chatMeta?.description ? (
+                <Text style={styles.infoDesc}>{chatMeta.description}</Text>
+              ) : null}
+
+              {(type === "GROUP" || type === "COMMUNITY") && (
+                <TouchableOpacity
+                  style={styles.shareRoomLinkHeroBtn}
+                  onPress={() => {
+                    setInfoOpen(false);
+                    setShareLinkSheetOpen(true);
+                  }}
+                >
+                  <Share2 color="#FFFFFF" size={16} />
+                  <Text style={styles.shareRoomLinkHeroText}>
+                    Share {type === "GROUP" ? "Group" : "Community"} Link
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
 
             <View style={{ paddingHorizontal: 18, paddingTop: 18 }}>
-              {/* Custom Chat Themes */}
-              <Text style={styles.settingGroupLabel}>CUSTOM CHAT THEME</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginBottom: 18 }}
-              >
-                {CHAT_THEMES.map((th) => (
-                  <TouchableOpacity
-                    key={th.color}
-                    style={[
-                      styles.themeSwatchPill,
-                      themeColor === th.color && { borderColor: "#FFFFFF" },
-                    ]}
-                    onPress={() => updateChatTheme(th.color)}
-                  >
-                    <View
-                      style={[
-                        styles.themeDot,
-                        { backgroundColor: th.color },
-                      ]}
-                    />
-                    <Text
-                      style={{
-                        color: "#FFFFFF",
-                        fontSize: 12,
-                        fontWeight: "700",
-                      }}
-                    >
-                      {th.name}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-
-              {/* Quick Settings Row */}
               <View style={styles.settingsRow}>
                 <TouchableOpacity
                   style={styles.settingChip}
                   onPress={() => toggleChatFlag("mutedBy")}
                 >
-                  <BellOff color={themeColor} size={18} />
+                  <BellOff color={ACCENT} size={18} />
                   <Text style={styles.settingChipText}>
                     {chatMeta?.mutedBy?.[currentUser.firebaseUid]
                       ? "Unmute"
@@ -1692,7 +1776,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                   style={styles.settingChip}
                   onPress={() => toggleChatFlag("generalBy")}
                 >
-                  <FolderInput color={themeColor} size={18} />
+                  <FolderInput color={ACCENT} size={18} />
                   <Text style={styles.settingChipText}>
                     {chatMeta?.generalBy?.[currentUser.firebaseUid]
                       ? "Primary"
@@ -1703,7 +1787,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                   style={styles.settingChip}
                   onPress={() => toggleChatFlag("pinnedBy")}
                 >
-                  <Pin color={themeColor} size={18} />
+                  <Pin color={ACCENT} size={18} />
                   <Text style={styles.settingChipText}>
                     {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
                       ? "Unpin"
@@ -1712,7 +1796,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 </TouchableOpacity>
               </View>
 
-              {/* Group Settings, Rules, and Group / Community Members List */}
               {(type === "GROUP" || type === "COMMUNITY") && (
                 <View style={{ marginBottom: 18 }}>
                   {type === "GROUP" && isGroupAdmin && (
@@ -1732,7 +1815,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               onlyAdminsCanSend: val,
                             })
                           }
-                          trackColor={{ false: "#1E293B", true: themeColor }}
+                          trackColor={{ false: "#1E293B", true: ACCENT }}
                           thumbColor="#FFFFFF"
                         />
                       </View>
@@ -1746,10 +1829,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         multiline
                       />
                       <TouchableOpacity
-                        style={[
-                          styles.saveRulesBtn,
-                          { backgroundColor: themeColor },
-                        ]}
+                        style={styles.saveRulesBtn}
                         onPress={saveGroupRules}
                       >
                         <Text
@@ -1803,7 +1883,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               {u.username}
                             </Text>
                             {u.isVerified && (
-                              <BadgeCheck color="#0084FF" size={14} />
+                              <BadgeCheck color={ACCENT} size={14} />
                             )}
                           </View>
                           <Text style={styles.memberRowSub}>
@@ -1817,7 +1897,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                           </Text>
                         </View>
 
-                        {/* Group Owner can promote/demote Admins */}
                         {type === "GROUP" && isGroupOwner && !memberIsOwner && (
                           <TouchableOpacity
                             style={[
@@ -1825,8 +1904,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               {
                                 backgroundColor: memberIsAdmin
                                   ? "#0B111A"
-                                  : themeColor,
-                                borderColor: themeColor,
+                                  : ACCENT,
+                                borderColor: ACCENT,
                               },
                             ]}
                             onPress={() =>
@@ -1844,7 +1923,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                           </TouchableOpacity>
                         )}
 
-                        {/* Community Owner can grant/revoke Special Poster permission */}
                         {type === "COMMUNITY" &&
                           isGroupOwner &&
                           !memberIsOwner && (
@@ -1854,8 +1932,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                                 {
                                   backgroundColor: memberCanPostComm
                                     ? "#0B111A"
-                                    : themeColor,
-                                  borderColor: themeColor,
+                                    : ACCENT,
+                                  borderColor: ACCENT,
                                 },
                               ]}
                               onPress={() =>
@@ -1868,7 +1946,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                             >
                               <ShieldCheck color="#FFFFFF" size={13} />
                               <Text style={styles.roleToggleText}>
-                                {memberCanPostComm ? "Revoke Post" : "Allow Post"}
+                                {memberCanPostComm
+                                  ? "Revoke Post"
+                                  : "Allow Post"}
                               </Text>
                             </TouchableOpacity>
                           )}
@@ -1878,14 +1958,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 </View>
               )}
 
-              {/* Shared Media / Links / Books Tabs */}
               <View style={styles.sharedTabs}>
                 {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
                   <TouchableOpacity
                     key={tab}
                     style={[
                       styles.sharedTabBtn,
-                      infoTab === tab && { backgroundColor: themeColor },
+                      infoTab === tab && { backgroundColor: ACCENT },
                     ]}
                     onPress={() => setInfoTab(tab)}
                   >
@@ -1932,7 +2011,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 <View style={{ width: "100%" }}>
                   {sharedLinks.map((m) => (
                     <View key={m.id} style={styles.linkCard}>
-                      <Text style={{ color: themeColor, fontSize: 13 }}>
+                      <Text style={{ color: ACCENT, fontSize: 13 }}>
                         {m.text}
                       </Text>
                     </View>
@@ -1960,7 +2039,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
                           {m.bookTitle}
                         </Text>
-                        <Text style={{ color: themeColor, fontSize: 12 }}>
+                        <Text style={{ color: ACCENT, fontSize: 12 }}>
                           Tap to open book
                         </Text>
                       </TouchableOpacity>
@@ -1994,7 +2073,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onCancel={() => setMediaToDelete(null)}
       />
 
-      {/* WhatsApp Camera Modal */}
       <WhatsAppCameraModal
         visible={cameraOpen}
         onClose={() => setCameraOpen(false)}
@@ -2008,7 +2086,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }}
       />
 
-      {/* WhatsApp Multi-Select Gallery Grid Modal */}
       <WhatsAppGalleryModal
         visible={galleryOpen}
         onClose={() => setGalleryOpen(false)}
@@ -2016,17 +2093,17 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onEditSingleAsset={async (asset) => {
           setGalleryOpen(false);
           try {
-            const info = await MediaLibrary.getAssetInfoAsync(asset.id);
-            const localUri = info.localUri || asset.uri;
-            const b64 = await FileSystem.readAsStringAsync(localUri, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-            setEditorBase64(b64);
+            let sourceUri = asset.uri;
+            if (asset.id) {
+              const info = await MediaLibrary.getAssetInfoAsync(asset.id);
+              sourceUri = info.localUri || asset.uri;
+            }
+            const b64 = await uriToBase64Safe(sourceUri);
+            if (b64) setEditorBase64(b64);
           } catch {}
         }}
       />
 
-      {/* WhatsApp Image & Note Editor Modal */}
       <MediaEditorModal
         visible={!!editorBase64}
         base64Image={editorBase64}
@@ -2035,13 +2112,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onSend={handleEditedMediaSend}
       />
 
-      {/* Clean Fullscreen Image Viewer */}
+      {/* Fullscreen Image Viewer with Direct Edit Button + 3-Dots + Pinch Zoom + Swipe */}
       <FullscreenImageViewerModal
         visible={viewerState.visible}
         images={allChatViewerImages}
         initialIndex={viewerState.index}
         currentUserId={currentUser.firebaseUid}
         onClose={() => setViewerState({ visible: false, index: 0 })}
+        onEditImage={handleEditFromViewer}
         onSaveImage={handleViewerSaveImage}
         onDeleteForMe={handleViewerDeleteForMe}
         onUnsend={handleViewerUnsend}
@@ -2056,7 +2134,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onSendToSelected={handleForwardToSelectedChats}
       />
 
-      {/* Public Sticker Drawer */}
       <HalfBottomSheet
         visible={stickerSheetOpen}
         onClose={() => {
@@ -2075,16 +2152,16 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               onChangeText={setNewPackName}
             />
             <TouchableOpacity
-              style={[styles.addStickerBtn, { borderColor: themeColor }]}
+              style={styles.addStickerBtn}
               onPress={addStickerToNewPack}
             >
-              <Plus color={themeColor} size={18} />
+              <Plus color={ACCENT} size={18} />
               <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>
                 Add Sticker Image ({newPackStickers.length})
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.savePackBtn, { backgroundColor: themeColor }]}
+              style={styles.savePackBtn}
               onPress={savePublicStickerPack}
             >
               <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
@@ -2098,9 +2175,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               style={styles.createPackTrigger}
               onPress={() => setCreatingPack(true)}
             >
-              <Plus color={themeColor} size={16} />
+              <Plus color={ACCENT} size={16} />
               <Text
-                style={{ color: themeColor, fontWeight: "700", fontSize: 13 }}
+                style={{ color: ACCENT, fontWeight: "700", fontSize: 13 }}
               >
                 Create New Sticker Pack
               </Text>
@@ -2143,7 +2220,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         )}
       </HalfBottomSheet>
 
-      {/* Link Syllabus Sheet */}
       <HalfBottomSheet
         visible={syllabusLinkSheet}
         onClose={() => setSyllabusLinkSheet(false)}
@@ -2163,9 +2239,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
             >
               <Text style={styles.forwardName}>{item.title}</Text>
-              <Text style={[styles.forwardSend, { color: themeColor }]}>
-                Link
-              </Text>
+              <Text style={styles.forwardSend}>Link</Text>
             </TouchableOpacity>
           )}
         />
@@ -2183,14 +2257,15 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
-  curvedHeader: {
+  darkHeader: {
     paddingTop: 42,
-    paddingBottom: 14,
+    paddingBottom: 12,
     paddingHorizontal: 10,
+    backgroundColor: "#0B111A",
     flexDirection: "row",
     alignItems: "center",
-    borderBottomLeftRadius: 28,
-    borderBottomRightRadius: 28,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
   headerIconBtn: { padding: 8 },
   headerProfileTap: {
@@ -2200,26 +2275,26 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   headerPfp: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    borderWidth: 1.5,
-    borderColor: "#FFFFFF",
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 1,
+    borderColor: "#1E293B",
   },
   headerOnlineDot: {
     position: "absolute",
     right: 0,
     bottom: 0,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 11,
+    height: 11,
+    borderRadius: 5.5,
     backgroundColor: "#22C55E",
     borderWidth: 2,
-    borderColor: "#FFFFFF",
+    borderColor: "#0B111A",
   },
   headerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
   headerSub: {
-    color: "rgba(255,255,255,0.9)",
+    color: "#94A3B8",
     fontSize: 11,
     fontWeight: "600",
     marginTop: 1,
@@ -2232,6 +2307,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
+    borderBottomColor: ACCENT,
   },
   selectCount: {
     color: "#FFFFFF",
@@ -2255,6 +2331,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
+    backgroundColor: ACCENT,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -2272,6 +2349,7 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: "#000000",
     borderWidth: 1,
+    borderColor: ACCENT,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -2323,7 +2401,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: 18,
   },
-  myBubble: { borderBottomRightRadius: 4 },
+  myBubble: { backgroundColor: ACCENT, borderBottomRightRadius: 4 },
   otherBubble: {
     backgroundColor: "#0B111A",
     borderWidth: 1,
@@ -2337,11 +2415,40 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   senderName: {
+    color: ACCENT,
     fontSize: 11,
     fontWeight: "700",
     marginBottom: 3,
   },
   msgText: { color: "#FFFFFF", fontSize: 14, lineHeight: 20 },
+  inviteLinkCard: {
+    backgroundColor: "#000000",
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: ACCENT,
+    minWidth: 195,
+  },
+  inviteLinkTag: {
+    color: ACCENT,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  inviteLinkTitle: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+    marginVertical: 4,
+  },
+  inviteJoinBtn: {
+    backgroundColor: ACCENT,
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: "center",
+    marginTop: 4,
+  },
+  inviteJoinText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   instaMediaImg: {
     width: 230,
     height: 240,
@@ -2392,7 +2499,7 @@ const styles = StyleSheet.create({
   },
   bookBubbleFooter: { flexDirection: "row", alignItems: "center", padding: 8 },
   bookBubbleTitle: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
-  bookBubbleSub: { fontSize: 11, fontWeight: "600" },
+  bookBubbleSub: { color: ACCENT, fontSize: 11, fontWeight: "600" },
   commentTriggerRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2439,6 +2546,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: "#0B111A",
     borderWidth: 1.5,
+    borderColor: ACCENT,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -2449,6 +2557,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
+    backgroundColor: ACCENT,
   },
   swipeIcon: { justifyContent: "center", paddingHorizontal: 14 },
   replyingBar: {
@@ -2471,339 +2580,4 @@ const styles = StyleSheet.create({
     left: 12,
     bottom: 72,
     width: 190,
-    backgroundColor: "#0B111A",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    paddingHorizontal: 14,
-    zIndex: 50,
-  },
-  attachOptionRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 13,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  attachOptionText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
-  inputRow: {
-    flexDirection: "row",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    paddingBottom: 16,
-    backgroundColor: "#000000",
-    alignItems: "center",
-    gap: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#0F172A",
-  },
-  plusCircleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  pillInputWrap: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#0B111A",
-    borderRadius: 24,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-  },
-  pillInput: {
-    flex: 1,
-    color: "#FFFFFF",
-    paddingVertical: 10,
-    fontSize: 14,
-  },
-  sendBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  sheetRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  sheetRowText: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  catPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginRight: 7,
-  },
-  emojiGridCell: {
-    width: 46,
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  commentRow: {
-    flexDirection: "row",
-    gap: 10,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  commentAvatar: { width: 34, height: 34, borderRadius: 17 },
-  commentAuthor: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
-  commentBody: { color: "#CBD5E1", fontSize: 13, marginTop: 2 },
-  commentInputBar: {
-    flexDirection: "row",
-    gap: 8,
-    paddingTop: 8,
-    backgroundColor: "#0B111A",
-  },
-  commentField: {
-    flex: 1,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    color: "#FFFFFF",
-  },
-  commentPostBtn: {
-    paddingHorizontal: 16,
-    borderRadius: 20,
-    justifyContent: "center",
-  },
-  infoContainer: { flex: 1, backgroundColor: "#000000" },
-  infoCurvedHero: {
-    paddingTop: 44,
-    paddingBottom: 24,
-    paddingHorizontal: 16,
-    borderBottomLeftRadius: 32,
-    borderBottomRightRadius: 32,
-  },
-  infoTopNav: { flexDirection: "row", alignItems: "center", gap: 10 },
-  infoHeaderTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
-  bigPfp: {
-    width: 104,
-    height: 104,
-    borderRadius: 52,
-    borderWidth: 2.5,
-    borderColor: "#FFFFFF",
-    marginBottom: 10,
-  },
-  infoName: { color: "#FFFFFF", fontSize: 21, fontWeight: "800" },
-  infoSub: {
-    color: "rgba(255,255,255,0.9)",
-    fontSize: 12,
-    fontWeight: "600",
-    marginTop: 2,
-  },
-  infoDesc: {
-    color: "rgba(255,255,255,0.85)",
-    fontSize: 13,
-    textAlign: "center",
-    marginTop: 6,
-  },
-  settingGroupLabel: {
-    color: "#94A3B8",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 1,
-    marginBottom: 10,
-  },
-  themeSwatchPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "#0B111A",
-    borderWidth: 1.5,
-    borderColor: "#1E293B",
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    marginRight: 10,
-  },
-  themeDot: { width: 16, height: 16, borderRadius: 8 },
-  settingsRow: { flexDirection: "row", gap: 8, width: "100%", marginBottom: 18 },
-  settingChip: {
-    flex: 1,
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 12,
-    paddingVertical: 11,
-    alignItems: "center",
-    gap: 5,
-  },
-  settingChipText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
-  groupAdminBox: {
-    backgroundColor: "#0B111A",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 14,
-  },
-  switchRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  switchLabel: { color: "#FFFFFF", fontSize: 13, fontWeight: "700", flex: 1 },
-  rulesInput: {
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 10,
-    color: "#FFFFFF",
-    fontSize: 13,
-    minHeight: 62,
-    textAlignVertical: "top",
-    marginBottom: 8,
-  },
-  saveRulesBtn: {
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  rulesDisplayBox: {
-    backgroundColor: "#0B111A",
-    borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 14,
-  },
-  memberRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#0F172A",
-  },
-  memberRowAvatar: { width: 40, height: 40, borderRadius: 20 },
-  memberRowName: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
-  memberRowSub: { color: "#64748B", fontSize: 11, marginTop: 1 },
-  roleToggleBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  roleToggleText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
-  sharedTabs: {
-    flexDirection: "row",
-    width: "100%",
-    backgroundColor: "#0B111A",
-    borderRadius: 10,
-    padding: 4,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-  },
-  sharedTabBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    alignItems: "center",
-    borderRadius: 8,
-  },
-  sharedTabText: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
-  mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" },
-  mediaTile: {
-    width: "31.5%",
-    aspectRatio: 1,
-    borderRadius: 8,
-    overflow: "hidden",
-    backgroundColor: "#0B111A",
-  },
-  tileDeleteBtn: {
-    position: "absolute",
-    top: 4,
-    right: 4,
-    backgroundColor: "rgba(220,38,38,0.88)",
-    padding: 5,
-    borderRadius: 6,
-  },
-  linkCard: {
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 8,
-  },
-  sharedBookRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 12,
-  },
-  forwardItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 13,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  forwardName: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  forwardSend: { fontWeight: "700", fontSize: 13 },
-  createPackTrigger: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingVertical: 10,
-    marginBottom: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  packInput: {
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 12,
-    color: "#FFFFFF",
-  },
-  addStickerBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-  },
-  savePackBtn: {
-    padding: 13,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-});
+    backgroundColor: "#0B1
