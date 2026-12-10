@@ -1,10 +1,162 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, Image, ScrollView, FlatList, StyleSheet, Dimensions
+  View,
+  Text,
+  Modal,
+  TouchableOpacity,
+  Image,
+  FlatList,
+  Animated,
+  PanResponder,
+  StyleSheet,
+  Dimensions,
 } from "react-native";
-import { X, ZoomIn, ZoomOut, Check, Send, Edit3 } from "lucide-react-native";
+import { X, Check, Send, Edit3 } from "lucide-react-native";
 
 const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get("window");
+
+// True 2-Finger Pinch-to-Zoom + Pan + Double-Tap Zoom (Works smoothly on Android & iOS)
+export function PinchZoomImage({
+  uri,
+  width = SCREEN_WIDTH,
+  height = SCREEN_HEIGHT * 0.78,
+  onSingleTap,
+  onZoomStateChange,
+}) {
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const translateX = useRef(new Animated.Value(0)).current;
+  const translateY = useRef(new Animated.Value(0)).current;
+
+  const scaleRef = useRef(1);
+  const offsetX = useRef(0);
+  const offsetY = useRef(0);
+  const startDist = useRef(0);
+  const startScale = useRef(1);
+  const lastTap = useRef(0);
+
+  const setZoomValues = (nextScale, nextX = 0, nextY = 0, animated = false) => {
+    const clamped = Math.max(1, Math.min(4, nextScale));
+    scaleRef.current = clamped;
+    const fx = clamped <= 1.02 ? 0 : nextX;
+    const fy = clamped <= 1.02 ? 0 : nextY;
+    offsetX.current = fx;
+    offsetY.current = fy;
+
+    onZoomStateChange && onZoomStateChange(clamped > 1.05);
+
+    if (animated) {
+      Animated.parallel([
+        Animated.timing(scaleAnim, { toValue: clamped, duration: 180, useNativeDriver: true }),
+        Animated.timing(translateX, { toValue: fx, duration: 180, useNativeDriver: true }),
+        Animated.timing(translateY, { toValue: fy, duration: 180, useNativeDriver: true }),
+      ]).start();
+    } else {
+      scaleAnim.setValue(clamped);
+      translateX.setValue(fx);
+      translateY.setValue(fy);
+    }
+  };
+
+  const getDistance = (touches) => {
+    const dx = touches[0].pageX - touches[1].pageX;
+    const dy = touches[0].pageY - touches[1].pageY;
+    return Math.hypot(dx, dy) || 1;
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length === 2,
+      onMoveShouldSetPanResponder: (evt, gs) =>
+        evt.nativeEvent.touches.length === 2 ||
+        (scaleRef.current > 1.05 && (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4)),
+      onPanResponderGrant: (evt) => {
+        if (evt.nativeEvent.touches.length === 2) {
+          startDist.current = getDistance(evt.nativeEvent.touches);
+          startScale.current = scaleRef.current;
+        }
+      },
+      onPanResponderMove: (evt, gs) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length === 2) {
+          if (!startDist.current) {
+            startDist.current = getDistance(touches);
+            startScale.current = scaleRef.current;
+            return;
+          }
+          const dist = getDistance(touches);
+          const nextScale = startScale.current * (dist / startDist.current);
+          setZoomValues(nextScale, offsetX.current, offsetY.current, false);
+        } else if (touches.length === 1 && scaleRef.current > 1.05) {
+          const maxPanX = ((scaleRef.current - 1) * width) / 2;
+          const maxPanY = ((scaleRef.current - 1) * height) / 2;
+          const nx = Math.max(-maxPanX, Math.min(maxPanX, offsetX.current + gs.dx));
+          const ny = Math.max(-maxPanY, Math.min(maxPanY, offsetY.current + gs.dy));
+          translateX.setValue(nx);
+          translateY.setValue(ny);
+        }
+      },
+      onPanResponderRelease: (_, gs) => {
+        startDist.current = 0;
+        if (scaleRef.current <= 1.05) {
+          setZoomValues(1, 0, 0, true);
+        } else {
+          const maxPanX = ((scaleRef.current - 1) * width) / 2;
+          const maxPanY = ((scaleRef.current - 1) * height) / 2;
+          offsetX.current = Math.max(-maxPanX, Math.min(maxPanX, offsetX.current + gs.dx));
+          offsetY.current = Math.max(-maxPanY, Math.min(maxPanY, offsetY.current + gs.dy));
+        }
+      },
+    })
+  ).current;
+
+  const handlePress = () => {
+    const now = Date.now();
+    if (now - lastTap.current < 280) {
+      lastTap.current = 0;
+      if (scaleRef.current > 1.2) {
+        setZoomValues(1, 0, 0, true);
+      } else {
+        setZoomValues(2.3, 0, 0, true);
+      }
+    } else {
+      lastTap.current = now;
+      setTimeout(() => {
+        if (lastTap.current === now && onSingleTap) {
+          onSingleTap();
+        }
+      }, 285);
+    }
+  };
+
+  return (
+    <View
+      style={{
+        width,
+        height,
+        justifyContent: "center",
+        alignItems: "center",
+        overflow: "hidden",
+      }}
+      {...panResponder.panHandlers}
+    >
+      <TouchableOpacity activeOpacity={1} onPress={handlePress}>
+        <Animated.Image
+          source={{ uri }}
+          style={{
+            width,
+            height,
+            transform: [
+              { translateX },
+              { translateY },
+              { scale: scaleAnim },
+            ],
+          }}
+          resizeMode="contain"
+        />
+      </TouchableOpacity>
+    </View>
+  );
+}
 
 export function HalfBottomSheet({ visible, onClose, title, children }) {
   return (
@@ -26,7 +178,6 @@ export function HalfBottomSheet({ visible, onClose, title, children }) {
   );
 }
 
-// Instagram-style Forward / Share Sheet with PFP, Username, Checkmark & Send Button
 export function InstagramShareSheet({
   visible,
   onClose,
@@ -110,7 +261,11 @@ export function InstagramShareSheet({
 
       {selectedIds.length > 0 && (
         <View style={styles.sendFooter}>
-          <TouchableOpacity style={styles.instaSendBtn} onPress={handleConfirmSend} disabled={sending}>
+          <TouchableOpacity
+            style={styles.instaSendBtn}
+            onPress={handleConfirmSend}
+            disabled={sending}
+          >
             <Send color="#FFFFFF" size={16} />
             <Text style={styles.instaSendText}>
               {sending ? "Sending..." : `Send (${selectedIds.length})`}
@@ -122,60 +277,51 @@ export function InstagramShareSheet({
   );
 }
 
+// Pinch-to-Zoom Fullscreen PFP Viewer (Works with 2 fingers on Android & iOS)
 export function FullPfpModal({ visible, imageUrl, name, onClose, onEditPress = null }) {
-  const [scale, setScale] = useState(1);
-
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
       <View style={styles.pfpOverlay}>
         <View style={styles.pfpTopBar}>
-          <Text style={styles.pfpName} numberOfLines={1}>{name || "Photo"}</Text>
-          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <Text style={styles.pfpName} numberOfLines={1}>
+            {name || "Profile Photo"}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
             {onEditPress && (
-              <TouchableOpacity
-                onPress={() => {
-                  setScale(1);
-                  onEditPress();
-                }}
-                style={styles.editPillBtn}
-              >
+              <TouchableOpacity onPress={onEditPress} style={styles.editPillBtn}>
                 <Edit3 color="#FFFFFF" size={15} />
                 <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>Edit</Text>
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={() => setScale((s) => Math.max(1, s - 0.5))} style={styles.zoomBtn}>
-              <ZoomOut color="#FFFFFF" size={20} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => setScale((s) => Math.min(3.5, s + 0.5))} style={styles.zoomBtn}>
-              <ZoomIn color="#FFFFFF" size={20} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => { setScale(1); onClose(); }} style={styles.zoomBtn}>
-              <X color="#FFFFFF" size={22} />
+            <TouchableOpacity onPress={onClose} style={styles.zoomBtn}>
+              <X color="#FFFFFF" size={24} />
             </TouchableOpacity>
           </View>
         </View>
 
-        <ScrollView
-          maximumZoomScale={4}
-          minimumZoomScale={1}
-          pinchGestureEnabled
-          contentContainerStyle={styles.pfpScroll}
-          horizontal={scale > 1}
-        >
+        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
           {imageUrl ? (
-            <Image
-              source={{ uri: imageUrl }}
-              style={{ width: SCREEN_WIDTH * scale, height: SCREEN_HEIGHT * 0.72 * scale }}
-              resizeMode="contain"
+            <PinchZoomImage
+              uri={imageUrl}
+              width={SCREEN_WIDTH}
+              height={SCREEN_HEIGHT * 0.8}
             />
           ) : null}
-        </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 }
 
-export function ConfirmModal({ visible, title, message, confirmText = "Confirm", onConfirm, onCancel, danger = false }) {
+export function ConfirmModal({
+  visible,
+  title,
+  message,
+  confirmText = "Confirm",
+  onConfirm,
+  onCancel,
+  danger = false,
+}) {
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
       <View style={styles.confirmOverlay}>
@@ -294,7 +440,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   zoomBtn: { padding: 6 },
-  pfpScroll: { flexGrow: 1, justifyContent: "center", alignItems: "center" },
   confirmOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.82)",
