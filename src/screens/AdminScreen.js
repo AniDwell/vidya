@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
   View,
   Text,
@@ -11,13 +11,15 @@ import {
 import {
   ArrowLeft,
   Search,
+  ShieldAlert,
   BadgeCheck,
-  ShieldBan,
   Globe,
   BookOpen,
   Trash2,
+  Ban,
   Users,
   Activity,
+  Clock,
 } from "lucide-react-native";
 import {
   collection,
@@ -25,8 +27,8 @@ import {
   doc,
   updateDoc,
   deleteDoc,
-  query,
   orderBy,
+  query,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 import { ConfirmModal } from "../components/BottomSheetModal";
@@ -34,303 +36,378 @@ import { ConfirmModal } from "../components/BottomSheetModal";
 export default function AdminScreen({ navigation, currentUser }) {
   const [users, setUsers] = useState([]);
   const [books, setBooks] = useState([]);
-  const [tab, setTab] = useState("USERS"); // "USERS" | "BOOKS"
-  const [searchQuery, setSearchQuery] = useState("");
-  const [bookToDelete, setBookToDelete] = useState(null);
+  const [communities, setCommunities] = useState([]);
+
+  const [tab, setTab] = useState("USERS"); // "USERS" | "BOOKS" | "COMMUNITIES"
+  const [userFilter, setUserFilter] = useState("ALL"); // "ALL" | "ONLINE" | "DAILY" | "VERIFIED" | "BANNED"
+  const [search, setSearch] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(null);
 
   useEffect(() => {
     const unsubUsers = onSnapshot(collection(db, "users"), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      list.sort((a, b) => (b.lastActive || 0) - (a.lastActive || 0));
-      setUsers(list);
+      setUsers(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
-
-    const qBooks = query(
-      collection(db, "public_syllabus"),
-      orderBy("createdAt", "desc")
+    const unsubBooks = onSnapshot(
+      query(collection(db, "public_syllabus"), orderBy("createdAt", "desc")),
+      (snap) => {
+        setBooks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      }
     );
-    const unsubBooks = onSnapshot(qBooks, (snap) => {
-      setBooks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    const unsubChats = onSnapshot(collection(db, "chats"), (snap) => {
+      setCommunities(
+        snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .filter((c) => c.type === "COMMUNITY" || c.type === "GROUP")
+      );
     });
-
     return () => {
       unsubUsers();
       unsubBooks();
+      unsubChats();
     };
   }, []);
 
   const now = Date.now();
-  const startOfDay = new Date().setHours(0, 0, 0, 0);
-
-  const onlineUsersCount = users.filter(
+  const onlineUsers = users.filter(
     (u) => u.lastActive && now - u.lastActive < 120000
-  ).length;
-  const dailyUsersCount = users.filter(
-    (u) => u.lastActive && u.lastActive >= startOfDay
-  ).length;
+  );
+  const dailyUsers = users.filter(
+    (u) => u.lastActive && now - u.lastActive < 86400000
+  );
 
-  const toggleUserField = async (user, field, extraUpdates = {}) => {
-    const nextVal = !user[field];
+  const filteredUsers = useMemo(() => {
+    return users.filter((u) => {
+      if (userFilter === "ONLINE" && !(u.lastActive && now - u.lastActive < 120000))
+        return false;
+      if (userFilter === "DAILY" && !(u.lastActive && now - u.lastActive < 86400000))
+        return false;
+      if (userFilter === "VERIFIED" && !u.isVerified) return false;
+      if (userFilter === "BANNED" && !u.banned) return false;
+
+      const hay = `${u.username || ""} ${u.customUid || ""} ${u.email || ""}`.toLowerCase();
+      return hay.includes(search.toLowerCase());
+    });
+  }, [users, userFilter, search]);
+
+  const filteredBooks = useMemo(() => {
+    return books.filter((b) =>
+      `${b.title || ""} ${b.subject || ""} ${b.chapter || ""} ${b.authorName || ""}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+    );
+  }, [books, search]);
+
+  const toggleUserField = async (user, field) => {
+    if (user.customUid === "EDU-AMNIN" && field === "banned") return;
     await updateDoc(doc(db, "users", user.id), {
-      [field]: nextVal,
-      ...extraUpdates,
-    }).catch(() => {});
+      [field]: !user[field],
+    });
   };
-
-  const filteredUsers = users.filter((u) => {
-    const hay = `${u.username || ""} ${u.customUid || ""} ${
-      u.email || ""
-    }`.toLowerCase();
-    return hay.includes(searchQuery.toLowerCase());
-  });
-
-  const filteredBooks = books.filter((b) => {
-    const hay = `${b.title || ""} ${b.subject || ""} ${b.chapter || ""} ${
-      b.authorName || ""
-    }`.toLowerCase();
-    return hay.includes(searchQuery.toLowerCase());
-  });
 
   return (
     <View style={styles.container}>
-      {/* Curved Electric Blue Admin Hero Card */}
-      <View style={styles.curvedHero}>
-        <View style={styles.topRow}>
+      {/* Curved Electric Blue Admin Hero Header */}
+      <View style={styles.heroHeader}>
+        <View style={styles.topNav}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={{ padding: 6 }}
           >
             <ArrowLeft color="#FFFFFF" size={22} />
           </TouchableOpacity>
-          <Text style={styles.heroTitle}>Head Admin Panel</Text>
-          <View style={styles.officialChip}>
-            <BadgeCheck color="#0084FF" size={14} />
-            <Text style={styles.officialChipText}>OFFICIAL</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.heroTitle}>Admin Control Panel</Text>
+            <Text style={styles.heroSub}>OFFICIAL • EDU-AMNIN</Text>
           </View>
+          <ShieldAlert color="#FFFFFF" size={22} />
         </View>
 
-        {/* Live Analytics Row */}
+        {/* Live Stats Row */}
         <View style={styles.statsRow}>
-          <View style={styles.statBox}>
-            <View style={styles.statIconRow}>
-              <View style={styles.greenDot} />
-              <Text style={styles.statNum}>{onlineUsersCount}</Text>
-            </View>
-            <Text style={styles.statLabel}>Online Now</Text>
+          <View style={styles.statCard}>
+            <Activity color="#22C55E" size={16} />
+            <Text style={styles.statNum}>{onlineUsers.length}</Text>
+            <Text style={styles.statLbl}>Online</Text>
           </View>
-
-          <View style={styles.statBox}>
-            <View style={styles.statIconRow}>
-              <Activity color="#FFFFFF" size={15} />
-              <Text style={styles.statNum}>{dailyUsersCount}</Text>
-            </View>
-            <Text style={styles.statLabel}>Daily Users</Text>
+          <View style={styles.statCard}>
+            <Clock color="#FFFFFF" size={16} />
+            <Text style={styles.statNum}>{dailyUsers.length}</Text>
+            <Text style={styles.statLbl}>Daily Active</Text>
           </View>
-
-          <View style={styles.statBox}>
-            <View style={styles.statIconRow}>
-              <Users color="#FFFFFF" size={15} />
-              <Text style={styles.statNum}>{users.length}</Text>
-            </View>
-            <Text style={styles.statLabel}>Total Users</Text>
+          <View style={styles.statCard}>
+            <Users color="#FFFFFF" size={16} />
+            <Text style={styles.statNum}>{users.length}</Text>
+            <Text style={styles.statLbl}>Total Users</Text>
+          </View>
+          <View style={styles.statCard}>
+            <BookOpen color="#FFFFFF" size={16} />
+            <Text style={styles.statNum}>{books.length}</Text>
+            <Text style={styles.statLbl}>Chapters</Text>
           </View>
         </View>
-      </View>
 
-      {/* Search + Section Switcher */}
-      <View style={styles.controlsWrap}>
+        {/* Search All Users / Books */}
         <View style={styles.searchBar}>
-          <Search color="#64748B" size={17} />
+          <Search color="rgba(255,255,255,0.8)" size={16} />
           <TextInput
             style={styles.searchInput}
             placeholder={
               tab === "USERS"
-                ? "Search all users by name, Edu ID, email..."
-                : "Search all syllabus books & chapters..."
+                ? "Search user name, Edu ID, email..."
+                : "Search books, subjects, chapters..."
             }
-            placeholderTextColor="#64748B"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
+            placeholderTextColor="rgba(255,255,255,0.7)"
+            value={search}
+            onChangeText={setSearch}
           />
-        </View>
-
-        <View style={styles.tabSwitchRow}>
-          <TouchableOpacity
-            style={[styles.tabPill, tab === "USERS" && styles.tabPillActive]}
-            onPress={() => setTab("USERS")}
-          >
-            <Text
-              style={[
-                styles.tabPillText,
-                tab === "USERS" && styles.tabPillTextActive,
-              ]}
-            >
-              Manage Users ({users.length})
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.tabPill, tab === "BOOKS" && styles.tabPillActive]}
-            onPress={() => setTab("BOOKS")}
-          >
-            <Text
-              style={[
-                styles.tabPillText,
-                tab === "BOOKS" && styles.tabPillTextActive,
-              ]}
-            >
-              Manage Books ({books.length})
-            </Text>
-          </TouchableOpacity>
         </View>
       </View>
 
-      {tab === "USERS" ? (
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
-          {filteredUsers.map((u) => {
-            const isOnline = u.lastActive && now - u.lastActive < 120000;
-            const isSelf = u.id === currentUser.firebaseUid;
-            return (
-              <View key={u.id} style={styles.userCard}>
-                <View style={styles.userTopRow}>
-                  <View style={{ position: "relative" }}>
-                    <Image
-                      source={{ uri: u.photoUrl }}
-                      style={styles.userAvatar}
-                    />
-                    {isOnline && <View style={styles.onlineBadge} />}
-                  </View>
+      {/* Main Section Switcher */}
+      <View style={styles.mainTabs}>
+        {[
+          { key: "USERS", label: `Users (${users.length})` },
+          { key: "BOOKS", label: `Books (${books.length})` },
+          { key: "COMMUNITIES", label: `Rooms (${communities.length})` },
+        ].map((t) => (
+          <TouchableOpacity
+            key={t.key}
+            style={[styles.mainTabBtn, tab === t.key && styles.mainTabActive]}
+            onPress={() => setTab(t.key)}
+          >
+            <Text
+              style={[
+                styles.mainTabText,
+                tab === t.key && { color: "#FFFFFF" },
+              ]}
+            >
+              {t.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
 
-                  <View style={{ flex: 1 }}>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 5,
-                      }}
-                    >
-                      <Text style={styles.userName} numberOfLines={1}>
-                        {u.username}
-                      </Text>
-                      {u.blueTick && <BadgeCheck color="#0084FF" size={16} />}
-                      {u.isBanned && (
-                        <Text style={styles.bannedTag}>BANNED</Text>
-                      )}
+      {/* USERS TAB */}
+      {tab === "USERS" && (
+        <View style={{ flex: 1 }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ maxHeight: 42, paddingHorizontal: 14, marginBottom: 8 }}
+            contentContainerStyle={{ gap: 8, alignItems: "center" }}
+          >
+            {["ALL", "ONLINE", "DAILY", "VERIFIED", "BANNED"].map((f) => (
+              <TouchableOpacity
+                key={f}
+                style={[
+                  styles.filterChip,
+                  userFilter === f && styles.filterChipActive,
+                ]}
+                onPress={() => setUserFilter(f)}
+              >
+                <Text
+                  style={[
+                    styles.filterChipText,
+                    userFilter === f && { color: "#FFFFFF" },
+                  ]}
+                >
+                  {f}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
+            {filteredUsers.map((u) => {
+              const isOnline = u.lastActive && now - u.lastActive < 120000;
+              return (
+                <View
+                  key={u.id}
+                  style={[
+                    styles.userCard,
+                    u.banned && { borderColor: "#EF4444" },
+                  ]}
+                >
+                  <View style={styles.userTopRow}>
+                    <View style={{ position: "relative" }}>
+                      <Image
+                        source={{ uri: u.photoUrl }}
+                        style={styles.userAvatar}
+                      />
+                      {isOnline && <View style={styles.onlineDot} />}
                     </View>
-                    <Text style={styles.userMeta}>
-                      {u.customUid} • {u.email}
-                    </Text>
+                    <View style={{ flex: 1 }}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 6,
+                        }}
+                      >
+                        <Text style={styles.userName} numberOfLines={1}>
+                          {u.username}
+                        </Text>
+                        {u.isVerified && (
+                          <BadgeCheck color="#0084FF" size={16} />
+                        )}
+                        {u.officialTag === "OFFICIAL" && (
+                          <View style={styles.officialMini}>
+                            <Text style={styles.officialMiniText}>
+                              OFFICIAL
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={styles.userSub}>
+                        {u.customUid} • {u.email}
+                      </Text>
+                    </View>
                   </View>
-                </View>
 
-                {/* Permission & Moderation Controls */}
-                <View style={styles.permGrid}>
-                  <TouchableOpacity
-                    style={[
-                      styles.permBtn,
-                      u.blueTick && styles.permBtnBlueActive,
-                    ]}
-                    onPress={() =>
-                      toggleUserField(u, "blueTick", {
-                        officialTag: !u.blueTick ? "Official" : "",
-                      })
-                    }
-                  >
-                    <BadgeCheck
-                      color={u.blueTick ? "#FFFFFF" : "#0084FF"}
-                      size={14}
-                    />
-                    <Text style={styles.permBtnText}>
-                      {u.blueTick ? "Blue Tick ✓" : "Give Tick"}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.permBtn,
-                      u.canCreateCommunity && styles.permBtnBlueActive,
-                    ]}
-                    onPress={() => toggleUserField(u, "canCreateCommunity")}
-                  >
-                    <Globe
-                      color={u.canCreateCommunity ? "#FFFFFF" : "#0084FF"}
-                      size={14}
-                    />
-                    <Text style={styles.permBtnText}>
-                      {u.canCreateCommunity ? "Community ✓" : "Allow Comm"}
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.permBtn,
-                      u.canUploadBooks && styles.permBtnBlueActive,
-                    ]}
-                    onPress={() => toggleUserField(u, "canUploadBooks")}
-                  >
-                    <BookOpen
-                      color={u.canUploadBooks ? "#FFFFFF" : "#0084FF"}
-                      size={14}
-                    />
-                    <Text style={styles.permBtnText}>
-                      {u.canUploadBooks ? "Books ✓" : "Allow Books"}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {!isSelf && (
+                  {/* Permission & Ban Controls */}
+                  <View style={styles.permRow}>
                     <TouchableOpacity
                       style={[
-                        styles.permBtn,
-                        u.isBanned
-                          ? styles.permBtnBanActive
-                          : { borderColor: "#EF4444" },
+                        styles.permChip,
+                        u.isVerified && styles.permChipBlue,
                       ]}
-                      onPress={() => toggleUserField(u, "isBanned")}
+                      onPress={() => toggleUserField(u, "isVerified")}
                     >
-                      <ShieldBan
-                        color={u.isBanned ? "#FFFFFF" : "#EF4444"}
+                      <BadgeCheck
+                        color={u.isVerified ? "#FFFFFF" : "#0084FF"}
                         size={14}
                       />
-                      <Text
-                        style={[
-                          styles.permBtnText,
-                          !u.isBanned && { color: "#EF4444" },
-                        ]}
-                      >
-                        {u.isBanned ? "Unban User" : "Ban User"}
-                      </Text>
+                      <Text style={styles.permText}>Blue Tick</Text>
                     </TouchableOpacity>
-                  )}
+
+                    <TouchableOpacity
+                      style={[
+                        styles.permChip,
+                        u.canCreateCommunity && styles.permChipBlue,
+                      ]}
+                      onPress={() => toggleUserField(u, "canCreateCommunity")}
+                    >
+                      <Globe
+                        color={u.canCreateCommunity ? "#FFFFFF" : "#0084FF"}
+                        size={14}
+                      />
+                      <Text style={styles.permText}>Community</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.permChip,
+                        u.canUploadBooks && styles.permChipBlue,
+                      ]}
+                      onPress={() => toggleUserField(u, "canUploadBooks")}
+                    >
+                      <BookOpen
+                        color={u.canUploadBooks ? "#FFFFFF" : "#0084FF"}
+                        size={14}
+                      />
+                      <Text style={styles.permText}>Upload Books</Text>
+                    </TouchableOpacity>
+
+                    {u.customUid !== "EDU-AMNIN" && (
+                      <TouchableOpacity
+                        style={[
+                          styles.permChip,
+                          u.banned ? styles.permChipRed : styles.permChipDangerOutline,
+                        ]}
+                        onPress={() => toggleUserField(u, "banned")}
+                      >
+                        <Ban
+                          color={u.banned ? "#FFFFFF" : "#EF4444"}
+                          size={14}
+                        />
+                        <Text
+                          style={[
+                            styles.permText,
+                            !u.banned && { color: "#EF4444" },
+                          ]}
+                        >
+                          {u.banned ? "Unban" : "Ban"}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-              </View>
-            );
-          })}
-        </ScrollView>
-      ) : (
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* BOOKS TAB (Head Admin can delete any book/chapter) */}
+      {tab === "BOOKS" && (
+        <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
           {filteredBooks.map((b) => (
-            <View key={b.id} style={styles.bookRow}>
+            <View key={b.id} style={styles.itemRowCard}>
               <Image
                 source={{ uri: b.coverUrl || b.pageUrl }}
                 style={styles.bookThumb}
               />
               <View style={{ flex: 1 }}>
-                <Text style={styles.bookTitle} numberOfLines={1}>
+                <Text style={styles.userName} numberOfLines={1}>
                   {b.title}
                 </Text>
-                <Text style={styles.bookSub} numberOfLines={1}>
+                <Text style={styles.userSub} numberOfLines={1}>
                   {b.subject} • {b.chapter}
                 </Text>
-                <Text style={styles.bookAuthor}>
-                  Uploaded by {b.authorName} ({(b.pages || [b.pageUrl]).length}{" "}
-                  pages)
+                <Text style={styles.userSub}>
+                  By {b.authorName} • {(b.pages || [b.pageUrl]).length} pages
                 </Text>
               </View>
               <TouchableOpacity
-                style={styles.delBookBtn}
-                onPress={() => setBookToDelete(b)}
+                style={styles.deleteBtn}
+                onPress={() =>
+                  setConfirmDelete({
+                    col: "public_syllabus",
+                    id: b.id,
+                    label: `${b.title} (${b.chapter})`,
+                  })
+                }
               >
-                <Trash2 color="#FFFFFF" size={18} />
+                <Trash2 color="#FFFFFF" size={16} />
+              </TouchableOpacity>
+            </View>
+          ))}
+        </ScrollView>
+      )}
+
+      {/* COMMUNITIES & GROUPS TAB */}
+      {tab === "COMMUNITIES" && (
+        <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
+          {communities.map((c) => (
+            <View key={c.id} style={styles.itemRowCard}>
+              <Image
+                source={
+                  c.photoUrl
+                    ? { uri: c.photoUrl }
+                    : require("../../assets/icon.png")
+                }
+                style={styles.userAvatar}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {c.name}
+                </Text>
+                <Text style={styles.userSub}>
+                  {c.type} • {c.privacy || "PUBLIC"} •{" "}
+                  {(c.participants || []).length} members
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.deleteBtn}
+                onPress={() =>
+                  setConfirmDelete({
+                    col: "chats",
+                    id: c.id,
+                    label: c.name,
+                  })
+                }
+              >
+                <Trash2 color="#FFFFFF" size={16} />
               </TouchableOpacity>
             </View>
           ))}
@@ -338,16 +415,16 @@ export default function AdminScreen({ navigation, currentUser }) {
       )}
 
       <ConfirmModal
-        visible={!!bookToDelete}
-        title="Delete Book / Chapter"
-        message={`Permanently delete "${bookToDelete?.title} (${bookToDelete?.chapter})"?`}
+        visible={!!confirmDelete}
+        title="Admin Delete"
+        message={`Permanently delete "${confirmDelete?.label}"?`}
         confirmText="Delete"
         danger
         onConfirm={async () => {
-          await deleteDoc(doc(db, "public_syllabus", bookToDelete.id));
-          setBookToDelete(null);
+          await deleteDoc(doc(db, confirmDelete.col, confirmDelete.id));
+          setConfirmDelete(null);
         }}
-        onCancel={() => setBookToDelete(null)}
+        onCancel={() => setConfirmDelete(null)}
       />
     </View>
   );
@@ -355,94 +432,81 @@ export default function AdminScreen({ navigation, currentUser }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
-  curvedHero: {
+  heroHeader: {
     backgroundColor: "#0084FF",
     paddingTop: 42,
     paddingHorizontal: 16,
-    paddingBottom: 20,
-    borderBottomLeftRadius: 32,
-    borderBottomRightRadius: 32,
+    paddingBottom: 18,
+    borderBottomLeftRadius: 30,
+    borderBottomRightRadius: 30,
   },
-  topRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 16,
-  },
+  topNav: { flexDirection: "row", alignItems: "center", gap: 10 },
   heroTitle: { color: "#FFFFFF", fontSize: 19, fontWeight: "800" },
-  officialChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "#FFFFFF",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  officialChipText: { color: "#0084FF", fontSize: 10, fontWeight: "800" },
-  statsRow: { flexDirection: "row", gap: 10 },
-  statBox: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.24)",
-    borderRadius: 16,
-    paddingVertical: 12,
-    alignItems: "center",
-  },
-  statIconRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  greenDot: {
-    width: 9,
-    height: 9,
-    borderRadius: 4.5,
-    backgroundColor: "#22C55E",
-  },
-  statNum: { color: "#FFFFFF", fontSize: 20, fontWeight: "800" },
-  statLabel: {
+  heroSub: {
     color: "rgba(255,255,255,0.85)",
     fontSize: 11,
-    fontWeight: "600",
-    marginTop: 2,
+    fontWeight: "700",
+    letterSpacing: 1,
   },
-  controlsWrap: { paddingHorizontal: 16, paddingTop: 14 },
+  statsRow: { flexDirection: "row", gap: 8, marginTop: 14 },
+  statCard: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.22)",
+    borderRadius: 14,
+    paddingVertical: 10,
+    alignItems: "center",
+    gap: 3,
+  },
+  statNum: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
+  statLbl: { color: "rgba(255,255,255,0.85)", fontSize: 10, fontWeight: "600" },
   searchBar: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#0B111A",
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 12,
-  },
-  searchInput: { flex: 1, color: "#FFFFFF", paddingVertical: 10, paddingLeft: 8 },
-  tabSwitchRow: { flexDirection: "row", gap: 10, marginBottom: 4 },
-  tabPill: {
-    flex: 1,
-    paddingVertical: 10,
+    backgroundColor: "rgba(0,0,0,0.22)",
     borderRadius: 20,
+    paddingHorizontal: 14,
+    marginTop: 12,
+    height: 40,
+  },
+  searchInput: { flex: 1, color: "#FFFFFF", paddingLeft: 8, fontSize: 13 },
+  mainTabs: {
+    flexDirection: "row",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  mainTabBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
     backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#1E293B",
     alignItems: "center",
   },
-  tabPillActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  tabPillText: { color: "#94A3B8", fontSize: 13, fontWeight: "700" },
-  tabPillTextActive: { color: "#FFFFFF" },
+  mainTabActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  mainTabText: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  filterChipActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  filterChipText: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
   userCard: {
     backgroundColor: "#0B111A",
-    borderRadius: 16,
+    borderRadius: 14,
     padding: 14,
     borderWidth: 1,
     borderColor: "#1E293B",
     marginBottom: 12,
   },
-  userTopRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    marginBottom: 12,
-  },
+  userTopRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   userAvatar: { width: 46, height: 46, borderRadius: 23 },
-  onlineBadge: {
+  onlineDot: {
     position: "absolute",
     right: 0,
     bottom: 0,
@@ -454,32 +518,36 @@ const styles = StyleSheet.create({
     borderColor: "#0B111A",
   },
   userName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  bannedTag: {
-    backgroundColor: "#DC2626",
-    color: "#FFFFFF",
-    fontSize: 9,
-    fontWeight: "800",
+  userSub: { color: "#94A3B8", fontSize: 11, marginTop: 2 },
+  officialMini: {
+    backgroundColor: "#0084FF",
     paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
+    paddingVertical: 1,
+    borderRadius: 5,
   },
-  userMeta: { color: "#64748B", fontSize: 11, marginTop: 2 },
-  permGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  permBtn: {
+  officialMiniText: { color: "#FFFFFF", fontSize: 9, fontWeight: "800" },
+  permRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+    marginTop: 12,
+  },
+  permChip: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
     paddingHorizontal: 10,
     paddingVertical: 7,
     borderRadius: 9,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
   },
-  permBtnBlueActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  permBtnBanActive: { backgroundColor: "#DC2626", borderColor: "#DC2626" },
-  permBtnText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
-  bookRow: {
+  permChipBlue: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  permChipRed: { backgroundColor: "#DC2626", borderColor: "#DC2626" },
+  permChipDangerOutline: { borderColor: "#EF4444" },
+  permText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  itemRowCard: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
@@ -490,11 +558,8 @@ const styles = StyleSheet.create({
     borderColor: "#1E293B",
     marginBottom: 10,
   },
-  bookThumb: { width: 54, height: 76, borderRadius: 8 },
-  bookTitle: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  bookSub: { color: "#0084FF", fontSize: 12, marginTop: 2 },
-  bookAuthor: { color: "#64748B", fontSize: 11, marginTop: 3 },
-  delBookBtn: {
+  bookThumb: { width: 48, height: 68, borderRadius: 8 },
+  deleteBtn: {
     backgroundColor: "#DC2626",
     padding: 10,
     borderRadius: 10,
