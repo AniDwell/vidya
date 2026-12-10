@@ -16,6 +16,7 @@ import { doc, onSnapshot, updateDoc } from "firebase/firestore";
 import * as Notifications from "expo-notifications";
 
 import { auth, db } from "./src/config/firebase";
+import { registerForPushNotificationsAsync } from "./src/utils/pushNotifications";
 import LivePageWrapper, {
   LiveIdeProvider,
   useLiveComponent,
@@ -129,7 +130,7 @@ function AppContent() {
               Notifications.scheduleNotificationAsync({
                 content: {
                   title: "Account Blocked",
-                  body: "You have been blocked by EduChat Administration.",
+                  body: "You have been blocked by Redo Administration.",
                 },
                 trigger: null,
               });
@@ -153,8 +154,11 @@ function AppContent() {
     };
   }, []);
 
+  // Register Expo Push Token & keep online status updated
   useEffect(() => {
     if (!currentUser?.firebaseUid || currentUser?.banned) return;
+    registerForPushNotificationsAsync(currentUser.firebaseUid);
+
     const ping = () => {
       updateDoc(doc(db, "users", currentUser.firebaseUid), {
         lastActive: Date.now(),
@@ -192,8 +196,8 @@ function AppContent() {
         <Ban color="#EF4444" size={64} />
         <Text style={styles.blockedTitle}>You are blocked</Text>
         <Text style={styles.blockedSub}>
-          Your EduChat account ({currentUser.customUid}) has been suspended by
-          an administrator.
+          Your Redo account ({currentUser.customUid}) has been suspended by an
+          administrator.
         </Text>
         <TouchableOpacity
           style={styles.blockedSignOut}
