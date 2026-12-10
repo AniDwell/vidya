@@ -19,9 +19,7 @@ import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db, uploadImageToHost } from "../config/firebase";
 
 const SAVED_EDUID_KEY = "@educhat_last_eduid";
-const HEAD_ADMIN_ID = "EDU-AMNIN";
-const HEAD_ADMIN_PASS = "admin123";
-const HEAD_ADMIN_EMAIL = "headadmin@educhat.app";
+const HEAD_ADMIN_EMAIL = "headadmin.official@educhat.app";
 
 export default function LoginScreen({ onLoginSuccess }) {
   const [mode, setMode] = useState("LOGIN"); // "LOGIN" | "SIGNUP"
@@ -69,48 +67,49 @@ export default function LoginScreen({ onLoginSuccess }) {
       userCred = await signInWithEmailAndPassword(
         auth,
         HEAD_ADMIN_EMAIL,
-        HEAD_ADMIN_PASS
+        "admin123"
       );
     } catch {
       userCred = await createUserWithEmailAndPassword(
         auth,
         HEAD_ADMIN_EMAIL,
-        HEAD_ADMIN_PASS
+        "admin123"
       );
     }
 
-    const uid = userCred.user.uid;
-    const existingSnap = await getDoc(doc(db, "users", uid));
-    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+    const existingSnap = await getDoc(doc(db, "users", userCred.user.uid));
+    const existing = existingSnap.exists() ? existingSnap.data() : {};
 
-    const adminProfile = {
-      firebaseUid: uid,
-      customUid: HEAD_ADMIN_ID,
-      username: existingData.username || "EduChat Official",
+    const adminData = {
+      firebaseUid: userCred.user.uid,
+      customUid: "EDU-AMNIN",
+      username: existing.username || "EduChat Official",
       email: HEAD_ADMIN_EMAIL,
-      bio: existingData.bio || "Official Head Administrator • EduChat",
-      bioChannels: existingData.bioChannels || [],
+      bio: existing.bio || "Official Head Administrator of EduChat",
+      bioChannels: existing.bioChannels || [],
       photoUrl:
-        existingData.photoUrl ||
-        "https://ui-avatars.com/api/?name=Official+Admin&background=0084FF&color=fff",
+        existing.photoUrl ||
+        "https://ui-avatars.com/api/?name=EduChat+Admin&background=0084FF&color=fff",
       isHeadAdmin: true,
-      blueTick: true,
-      officialTag: "Official",
+      isVerified: true,
+      officialTag: "OFFICIAL",
       canCreateCommunity: true,
       canUploadBooks: true,
-      isBanned: false,
+      banned: false,
       lastActive: Date.now(),
-      createdAt: existingData.createdAt || Date.now(),
+      createdAt: existing.createdAt || Date.now(),
     };
 
-    await setDoc(doc(db, "users", uid), adminProfile, { merge: true });
+    await setDoc(doc(db, "users", userCred.user.uid), adminData, {
+      merge: true,
+    });
     await setDoc(
-      doc(db, "uid_lookup", HEAD_ADMIN_ID),
-      { firebaseUid: uid, email: HEAD_ADMIN_EMAIL },
+      doc(db, "uid_lookup", "EDU-AMNIN"),
+      { firebaseUid: userCred.user.uid, email: HEAD_ADMIN_EMAIL },
       { merge: true }
     );
-    await AsyncStorage.setItem(SAVED_EDUID_KEY, HEAD_ADMIN_ID);
-    onLoginSuccess(adminProfile);
+    await AsyncStorage.setItem(SAVED_EDUID_KEY, "EDU-AMNIN");
+    onLoginSuccess(adminData);
   };
 
   const handleLogin = async () => {
@@ -121,8 +120,8 @@ export default function LoginScreen({ onLoginSuccess }) {
     }
     setLoading(true);
     try {
-      // Head Admin Special Credentials Check
-      if (cleanId === HEAD_ADMIN_ID && password === HEAD_ADMIN_PASS) {
+      // Official Head Admin Login Check (EDU-AMNIN / admin123)
+      if (cleanId === "EDU-AMNIN" && password === "admin123") {
         await handleHeadAdminLogin();
         return;
       }
@@ -190,11 +189,11 @@ export default function LoginScreen({ onLoginSuccess }) {
         bioChannels,
         photoUrl,
         isHeadAdmin: false,
-        blueTick: false,
+        isVerified: false,
         officialTag: "",
         canCreateCommunity: false,
-        canUploadBooks: true,
-        isBanned: false,
+        canUploadBooks: false,
+        banned: false,
         lastActive: Date.now(),
         createdAt: Date.now(),
       };
@@ -369,51 +368,36 @@ const styles = StyleSheet.create({
   scrollContent: { flexGrow: 1, justifyContent: "center", padding: 20 },
   card: {
     backgroundColor: "#0B111A",
-    borderRadius: 18,
+    borderRadius: 20,
     padding: 22,
     borderWidth: 1,
     borderColor: "#1E293B",
     alignItems: "center",
   },
   logo: { width: 64, height: 64, marginBottom: 8 },
-  brand: {
-    color: "#FFFFFF",
-    fontSize: 22,
-    fontWeight: "800",
-    letterSpacing: 2,
-  },
+  brand: { color: "#FFFFFF", fontSize: 22, fontWeight: "800", letterSpacing: 2 },
   sub: { color: "#94A3B8", fontSize: 13, marginBottom: 18 },
   tabRow: {
     flexDirection: "row",
     backgroundColor: "#000000",
-    borderRadius: 10,
+    borderRadius: 12,
     padding: 4,
     width: "100%",
     marginBottom: 16,
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  tabBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    alignItems: "center",
-    borderRadius: 8,
-  },
+  tabBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 9 },
   tabBtnActive: { backgroundColor: "#0084FF" },
   tabText: { color: "#94A3B8", fontWeight: "700", fontSize: 14 },
   tabTextActive: { color: "#FFFFFF" },
-  error: {
-    color: "#EF4444",
-    fontSize: 13,
-    marginBottom: 12,
-    textAlign: "center",
-  },
+  error: { color: "#EF4444", fontSize: 13, marginBottom: 12, textAlign: "center" },
   input: {
     width: "100%",
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
-    borderRadius: 10,
+    borderRadius: 11,
     padding: 13,
     color: "#FFFFFF",
     marginBottom: 11,
@@ -423,7 +407,7 @@ const styles = StyleSheet.create({
     width: "100%",
     backgroundColor: "#0084FF",
     paddingVertical: 14,
-    borderRadius: 10,
+    borderRadius: 11,
     alignItems: "center",
     marginTop: 4,
   },
