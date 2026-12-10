@@ -9,6 +9,7 @@ import {
   ScrollView,
   FlatList,
   Image,
+  Animated,
   PanResponder,
   Dimensions,
   StyleSheet,
@@ -39,36 +40,30 @@ import {
 } from "lucide-react-native";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../config/firebase";
-import { HalfBottomSheet, PinchZoomImage } from "./BottomSheetModal";
+import { HalfBottomSheet } from "./BottomSheetModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
-// Reliable Base64 loader for content://, file://, https://, and data: URIs on Android & iOS
-export const uriToBase64 = async (uri) => {
-  if (!uri) throw new Error("Missing image URI");
+// Safe helper that converts content://, file://, https://, or data: URIs into clean Base64 on Android & iOS
+export async function uriToBase64Safe(uri) {
+  if (!uri) return null;
   if (uri.startsWith("data:image")) {
-    return uri.replace(/^data:image\/\w+;base64,/, "");
+    return uri.split(",")[1] || null;
   }
+  const cacheDest = `${FileSystem.cacheDirectory}educhat_edit_${Date.now()}.jpg`;
   if (uri.startsWith("http://") || uri.startsWith("https://")) {
-    const dest = FileSystem.cacheDirectory + `dl_${Date.now()}.jpg`;
-    const { uri: localUri } = await FileSystem.downloadAsync(uri, dest);
-    return await FileSystem.readAsStringAsync(localUri, {
+    const dl = await FileSystem.downloadAsync(uri, cacheDest);
+    return await FileSystem.readAsStringAsync(dl.uri, {
       encoding: FileSystem.EncodingType.Base64,
     });
   }
-  try {
-    return await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-  } catch {
-    const dest = FileSystem.cacheDirectory + `copy_${Date.now()}.jpg`;
-    await FileSystem.copyAsync({ from: uri, to: dest });
-    return await FileSystem.readAsStringAsync(dest, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
-  }
-};
+  // Copy content:// or local file:// to cacheDirectory first to avoid Android Scoped Storage EACCES errors
+  await FileSystem.copyAsync({ from: uri, to: cacheDest });
+  return await FileSystem.readAsStringAsync(cacheDest, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+}
 
 const FONT_OPTIONS = [
   { label: "Aa", css: "sans-serif", weight: "700", style: "normal" },
@@ -513,8 +508,13 @@ const VIEW_MODES = [
   { key: "TWICE", label: "2", limit: 2 },
 ];
 
-// 1. WhatsApp Camera Modal
-export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGallery }) {
+// 1. WhatsApp Camera Screen
+export function WhatsAppCameraModal({
+  visible,
+  onClose,
+  onCaptured,
+  onOpenGallery,
+}) {
   const [facing, setFacing] = useState("back");
   const [flash, setFlash] = useState("off");
   const [permission, requestPermission] = useCameraPermissions();
@@ -536,8 +536,8 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
       if (photo?.base64) {
         onCaptured(photo.base64, photo.uri);
       } else if (photo?.uri) {
-        const b64 = await uriToBase64(photo.uri);
-        onCaptured(b64, photo.uri);
+        const b64 = await uriToBase64Safe(photo.uri);
+        if (b64) onCaptured(b64, photo.uri);
       }
     } catch {}
   };
@@ -557,8 +557,13 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
             <Text style={{ color: "#FFFFFF", marginBottom: 12 }}>
               Camera permission required
             </Text>
-            <TouchableOpacity style={styles.primaryPill} onPress={requestPermission}>
-              <Text style={{ color: "#FFF", fontWeight: "700" }}>Grant Camera</Text>
+            <TouchableOpacity
+              style={styles.primaryPill}
+              onPress={requestPermission}
+            >
+              <Text style={{ color: "#FFF", fontWeight: "700" }}>
+                Grant Camera
+              </Text>
             </TouchableOpacity>
           </View>
         )}
@@ -600,7 +605,7 @@ export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGaller
   );
 }
 
-// 2. WhatsApp Multi-Select Gallery Modal (Single click edits or multi-select sends)
+// 2. WhatsApp Multi-Select Gallery Screen
 export function WhatsAppGalleryModal({
   visible,
   onClose,
@@ -719,9 +724,11 @@ export function WhatsAppGalleryModal({
               contentContainerStyle={{ gap: 6 }}
             >
               {selected.map((s) => (
-                <TouchableOpacity key={s.id} onPress={() => onEditSingleAsset(s)}>
-                  <Image source={{ uri: s.uri }} style={styles.galMiniThumb} />
-                </TouchableOpacity>
+                <Image
+                  key={s.id}
+                  source={{ uri: s.uri }}
+                  style={styles.galMiniThumb}
+                />
               ))}
             </ScrollView>
 
@@ -730,7 +737,7 @@ export function WhatsAppGalleryModal({
                 style={styles.galEditBtn}
                 onPress={() => onEditSingleAsset(selected[0])}
               >
-                <Edit3 color="#0084FF" size={18} />
+                <Edit3 color="#FFFFFF" size={18} />
               </TouchableOpacity>
 
               <View style={styles.galCaptionBox}>
@@ -777,7 +784,7 @@ export function WhatsAppGalleryModal({
   );
 }
 
-// 3. WhatsApp-Style Image Editor Modal (Crop/Rotate, HD, Stickers, Aa Text, Doodle + Vertical Rainbow)
+// 3. WhatsApp Image Editor Modal
 export default function MediaEditorModal({
   visible,
   base64Image,
@@ -785,7 +792,7 @@ export default function MediaEditorModal({
   onClose,
   onSend,
 }) {
-  const [editorMode, setEditorMode] = useState("PREVIEW"); // "PREVIEW" | "DOODLE" | "TEXT"
+  const [editorMode, setEditorMode] = useState("PREVIEW");
   const [hdActive, setHdActive] = useState(false);
 
   const [brushColor, setBrushColor] = useState("#0084FF");
@@ -810,11 +817,9 @@ export default function MediaEditorModal({
   const webRef = useRef(null);
 
   useEffect(() => {
-    if (visible) {
-      setEditorMode("PREVIEW");
-      setSending(false);
-    }
-  }, [visible]);
+    setEditorMode("PREVIEW");
+    setSelectedItem(null);
+  }, [base64Image]);
 
   useEffect(() => {
     return onSnapshot(collection(db, "sticker_packs"), (snap) => {
@@ -955,7 +960,9 @@ export default function MediaEditorModal({
                 style={styles.circleToolBtn}
                 onPress={() => enterTextMode(null)}
               >
-                <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}>
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}
+                >
                   Aa
                 </Text>
               </TouchableOpacity>
@@ -1350,7 +1357,7 @@ export default function MediaEditorModal({
   );
 }
 
-// 4. Fullscreen Image Viewer (True Android+iOS 2-Finger Pinch Zoom + Swipe + WhatsApp Edit Button + 3-Dots)
+// 4. Fullscreen Image Viewer (ONLY Image + Edit Button + 3 Dots [Save, Delete for me, Unsend] + 2-Finger Pinch Zoom + Swipe)
 export function FullscreenImageViewerModal({
   visible,
   images = [],
@@ -1365,12 +1372,29 @@ export function FullscreenImageViewerModal({
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [hudVisible, setHudVisible] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(false);
+
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const panAnim = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const currentScale = useRef(1);
+  const currentPan = useRef({ x: 0, y: 0 });
+  const initialPinchDist = useRef(0);
+  const initialPinchScale = useRef(1);
+  const lastPanTouch = useRef({ x: 0, y: 0 });
+  const lastTapRef = useRef(0);
   const listRef = useRef(null);
+
+  const resetZoom = () => {
+    currentScale.current = 1;
+    currentPan.current = { x: 0, y: 0 };
+    setIsZoomed(false);
+    scaleAnim.setValue(1);
+    panAnim.setValue({ x: 0, y: 0 });
+  };
 
   useEffect(() => {
     setCurrentIndex(initialIndex);
-    setZoomed(false);
+    resetZoom();
     setHudVisible(true);
     if (visible && listRef.current && initialIndex > 0) {
       setTimeout(() => {
@@ -1379,19 +1403,92 @@ export function FullscreenImageViewerModal({
     }
   }, [visible, initialIndex]);
 
+  const pinchResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length === 2,
+      onMoveShouldSetPanResponder: (evt) =>
+        evt.nativeEvent.touches.length === 2 || currentScale.current > 1.03,
+      onPanResponderGrant: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length === 2) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          initialPinchDist.current = Math.hypot(dx, dy) || 1;
+          initialPinchScale.current = currentScale.current;
+          setIsZoomed(true);
+        } else if (touches.length === 1) {
+          lastPanTouch.current = { x: touches[0].pageX, y: touches[0].pageY };
+        }
+      },
+      onPanResponderMove: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length === 2) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          const dist = Math.hypot(dx, dy) || 1;
+          const next = Math.max(
+            1,
+            Math.min(4.5, initialPinchScale.current * (dist / initialPinchDist.current))
+          );
+          currentScale.current = next;
+          setIsZoomed(next > 1.03);
+          scaleAnim.setValue(next);
+        } else if (touches.length === 1 && currentScale.current > 1.03) {
+          const dx = touches[0].pageX - lastPanTouch.current.x;
+          const dy = touches[0].pageY - lastPanTouch.current.y;
+          lastPanTouch.current = { x: touches[0].pageX, y: touches[0].pageY };
+          currentPan.current = {
+            x: currentPan.current.x + dx,
+            y: currentPan.current.y + dy,
+          };
+          panAnim.setValue(currentPan.current);
+        }
+      },
+      onPanResponderRelease: () => {
+        if (currentScale.current <= 1.03) {
+          resetZoom();
+        }
+      },
+    })
+  ).current;
+
   if (!visible || images.length === 0) return null;
   const activeItem = images[currentIndex] || images[0];
   const isSender = activeItem?.senderId === currentUserId;
 
+  const handleImageTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      if (currentScale.current > 1.1) {
+        resetZoom();
+      } else {
+        currentScale.current = 2.4;
+        setIsZoomed(true);
+        Animated.spring(scaleAnim, {
+          toValue: 2.4,
+          useNativeDriver: true,
+        }).start();
+      }
+    } else {
+      setHudVisible((v) => !v);
+    }
+    lastTapRef.current = now;
+  };
+
   return (
-    <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent={false}
+      animationType="fade"
+      onRequestClose={onClose}
+    >
       <View style={styles.viewerContainer}>
         <FlatList
           ref={listRef}
           data={images}
           horizontal
           pagingEnabled
-          scrollEnabled={!zoomed}
+          scrollEnabled={!isZoomed}
           showsHorizontalScrollIndicator={false}
           keyExtractor={(item, idx) => `${item.id}_${idx}`}
           getItemLayout={(_, index) => ({
@@ -1404,20 +1501,40 @@ export function FullscreenImageViewerModal({
               e.nativeEvent.contentOffset.x / SCREEN_WIDTH
             );
             setCurrentIndex(idx);
+            resetZoom();
           }}
-          renderItem={({ item }) => (
-            <View style={styles.viewerSlide}>
-              <PinchZoomImage
-                uri={item.url}
-                width={SCREEN_WIDTH}
-                height={SCREEN_HEIGHT * 0.86}
-                onSingleTap={() => setHudVisible((v) => !v)}
-                onZoomStateChange={(isZ) => setZoomed(isZ)}
-              />
-            </View>
-          )}
+          renderItem={({ item, index }) => {
+            const isActiveSlide = index === currentIndex;
+            return (
+              <View
+                style={styles.viewerSlide}
+                {...(isActiveSlide ? pinchResponder.panHandlers : {})}
+              >
+                <TouchableOpacity activeOpacity={1} onPress={handleImageTap}>
+                  <Animated.Image
+                    source={{ uri: item.url }}
+                    style={[
+                      {
+                        width: SCREEN_WIDTH,
+                        height: SCREEN_HEIGHT * 0.86,
+                      },
+                      isActiveSlide && {
+                        transform: [
+                          { translateX: panAnim.x },
+                          { translateY: panAnim.y },
+                          { scale: scaleAnim },
+                        ],
+                      },
+                    ]}
+                    resizeMode="contain"
+                  />
+                </TouchableOpacity>
+              </View>
+            );
+          }}
         />
 
+        {/* Top Overlay: X, Edit Pencil (WhatsApp Editor), and Three Dots (•••) */}
         {hudVisible && (
           <View style={styles.viewerTopBar}>
             <TouchableOpacity onPress={onClose} style={styles.viewerIconBtn}>
@@ -1427,10 +1544,13 @@ export function FullscreenImageViewerModal({
             <View style={{ flexDirection: "row", gap: 10 }}>
               {onEditImage && (
                 <TouchableOpacity
-                  onPress={() => onEditImage(activeItem)}
+                  onPress={() => {
+                    onClose();
+                    onEditImage(activeItem);
+                  }}
                   style={styles.viewerIconBtn}
                 >
-                  <Edit3 color="#FFFFFF" size={20} />
+                  <PenTool color="#FFFFFF" size={20} />
                 </TouchableOpacity>
               )}
 
@@ -1444,6 +1564,7 @@ export function FullscreenImageViewerModal({
           </View>
         )}
 
+        {/* Three Dots Menu: ONLY Save, Delete for me, and Unsend */}
         <HalfBottomSheet
           visible={menuOpen}
           onClose={() => setMenuOpen(false)}
@@ -1615,7 +1736,7 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     backgroundColor: "#000000",
     borderWidth: 1,
-    borderColor: "#0084FF",
+    borderColor: "#1E293B",
     justifyContent: "center",
     alignItems: "center",
   },
