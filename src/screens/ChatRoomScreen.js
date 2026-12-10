@@ -54,6 +54,7 @@ import {
   increment,
 } from "firebase/firestore";
 import { db, uploadImageToHost } from "../config/firebase";
+import { sendRemotePushNotification } from "../utils/pushNotifications";
 import {
   HalfBottomSheet,
   FullPfpModal,
@@ -328,6 +329,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     }).catch(() => {});
   };
 
+  // Updates unread counts + sends background FCM/Expo Push Notification even when recipient's app is closed
   const bumpMeta = async (previewText) => {
     const updates = {
       lastMessage: previewText,
@@ -337,12 +339,32 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       updatedAt: Date.now(),
       [`typing.${currentUser.firebaseUid}`]: null,
     };
+
+    const targetTokens = [];
     (chatMeta?.participants || []).forEach((pid) => {
       if (pid !== currentUser.firebaseUid) {
         updates[`unreadCounts.${pid}`] = increment(1);
+        const isMuted = !!chatMeta?.mutedBy?.[pid];
+        const recipientToken = allUsersMap[pid]?.expoPushToken;
+        if (!isMuted && recipientToken) {
+          targetTokens.push(recipientToken);
+        }
       }
     });
+
     await updateDoc(doc(db, "chats", chatId), updates).catch(() => {});
+
+    if (targetTokens.length > 0) {
+      await sendRemotePushNotification({
+        tokens: targetTokens,
+        title:
+          type === "DIRECT"
+            ? currentUser.username
+            : `${title} • ${currentUser.username}`,
+        body: previewText,
+        data: { chatId },
+      });
+    }
   };
 
   const sendWithOptimisticStatus = async ({
@@ -490,7 +512,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const handleViewerSaveImage = async (item) => {
     if (!item?.url) return;
     try {
-      const fileUri = FileSystem.documentDirectory + `educhat_${Date.now()}.jpg`;
+      const fileUri = FileSystem.documentDirectory + `redo_${Date.now()}.jpg`;
       const { uri } = await FileSystem.downloadAsync(item.url, fileUri);
       const { status } = await MediaLibrary.requestPermissionsAsync();
       if (status === "granted") {
@@ -1333,7 +1355,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* 3-Dots Quick Chat Settings Sheet */}
       <HalfBottomSheet
         visible={dotsMenuOpen}
         onClose={() => setDotsMenuOpen(false)}
@@ -1451,7 +1472,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </ScrollView>
       </HalfBottomSheet>
 
-      {/* Modular Community Comments Sheet (Like + Reply + Send SVG + Self/Admin Delete) */}
       <CommunityCommentsSheet
         visible={!!commentMsg}
         onClose={() => setCommentMsg(null)}
