@@ -31,160 +31,121 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=no" />
 <style>
-  * {
-    box-sizing: border-box;
-    margin: 0;
-    padding: 0;
-    user-select: none;
-    -webkit-user-select: none;
-  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
   html, body {
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    background: #000000;
-    overflow: hidden;
-    touch-action: none;
+    width: 100%; height: 100%; margin: 0;
+    background: #000000; overflow: hidden; touch-action: none;
+    font-family: system-ui, -apple-system, sans-serif;
   }
-  /* Pure black stage; animation happens ONLY inside .book-shell sized to the page */
-  .stage {
-    width: 100vw;
-    height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #000000;
-    overflow: hidden;
+  .wrap {
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    background: #000000; overflow: hidden;
   }
   #zoom-layer {
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    display: flex; align-items: center; justify-content: center;
     transform-origin: center center;
     transition: transform 0.06s linear;
   }
-  .book-shell {
-    width: min(94vw, calc(82vh * 0.72));
-    height: min(82vh, calc(94vw / 0.72));
-    background: #000000;
-    overflow: hidden;
-  }
+  /* Strictly fitted to the actual page dimensions so empty black bars NEVER flip */
   #book {
-    width: 100%;
-    height: 100%;
     background: #000000;
     overflow: hidden;
     touch-action: none;
   }
   .page {
-    width: 100%;
-    height: 100%;
-    background: #05080F;
-    overflow: hidden;
+    width: 100%; height: 100%;
+    background: #05080F; overflow: hidden;
   }
   .page-content {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    background: #05080F;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    position: relative; width: 100%; height: 100%;
+    background: #000000;
   }
   .page-content img {
-    width: 100%;
-    height: 100%;
+    width: 100%; height: 100%;
     object-fit: fill;
-    display: block;
-    pointer-events: none;
+    display: block; pointer-events: none;
   }
-  .page-loader {
-    position: absolute;
-    color: #0084FF;
-    font-size: 13px;
-    font-weight: 600;
+  .spine-crease {
+    position: absolute; top: 0; bottom: 0; left: 0; width: 14px;
+    background: linear-gradient(to right, rgba(0,0,0,0.5), rgba(255,255,255,0.03), transparent);
+    pointer-events: none;
   }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.min.js"
   onerror="this.onerror=null;this.src='https://unpkg.com/page-flip@2.0.7/dist/js/page-flip.browser.min.js';"></script>
 </head>
 <body>
-<div class="stage" id="stage">
+<div class="wrap" id="wrap">
   <div id="zoom-layer">
-    <div class="book-shell" id="shell">
-      <div id="book">
-        ${pages
-          .map(
-            (url, idx) => `
-          <div class="page" data-density="soft">
-            <div class="page-content">
-              <span class="page-loader" id="ldr-${idx}">Loading page ${idx + 1}...</span>
-              <img
-                src="${url}"
-                onload="var el=document.getElementById('ldr-${idx}'); if(el) el.style.display='none';"
-                onerror="var el=document.getElementById('ldr-${idx}'); if(el){ el.innerText='Page ${idx + 1}'; }"
-              />
-            </div>
-          </div>`
-          )
-          .join("")}
-      </div>
+    <div id="book">
+      ${pages
+        .map(
+          (url) => `
+        <div class="page" data-density="soft">
+          <div class="page-content">
+            <img src="${url}" />
+            <div class="spine-crease"></div>
+          </div>
+        </div>`
+        )
+        .join("")}
     </div>
   </div>
 </div>
 
 <script>
+  const pageUrls = ${JSON.stringify(pages)};
+  const initialStart = ${Math.max(0, startPage)};
   let pageFlip = null;
-  let zoom = 1;
-  let panX = 0;
-  let panY = 0;
+  let zoom = 1, panX = 0, panY = 0;
 
-  let pinchStartDist = 0;
-  let pinchStartZoom = 1;
-  let panStartX = 0;
-  let panStartY = 0;
-  let tapStartX = 0;
-  let tapStartY = 0;
-  let tapStartTime = 0;
-  let tapMoved = false;
-  let lastTapTime = 0;
+  let pinchStartDist = 0, pinchStartZoom = 1;
+  let panStartX = 0, panStartY = 0;
+  let tapStartX = 0, tapStartY = 0, tapStartTime = 0, tapMoved = false, lastTapTime = 0;
 
   const zoomLayer = document.getElementById('zoom-layer');
   const bookEl = document.getElementById('book');
-  const shellEl = document.getElementById('shell');
-  const stageEl = document.getElementById('stage');
+  const wrapEl = document.getElementById('wrap');
 
   function applyZoomTransform() {
     zoomLayer.style.transform = 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')';
     bookEl.style.pointerEvents = zoom > 1.03 ? 'none' : 'auto';
   }
 
-  function initFlipBook() {
+  function mountBookWithAspect(aspect) {
     if (!window.St || !window.St.PageFlip) {
-      setTimeout(initFlipBook, 120);
+      setTimeout(() => mountBookWithAspect(aspect), 100);
       return;
     }
 
-    const rect = shellEl.getBoundingClientRect();
+    const maxW = window.innerWidth;
+    const maxH = window.innerHeight;
+    let fitW = maxW;
+    let fitH = Math.round(fitW / aspect);
+    if (fitH > maxH) {
+      fitH = maxH;
+      fitW = Math.round(fitH * aspect);
+    }
+
+    bookEl.style.width = fitW + 'px';
+    bookEl.style.height = fitH + 'px';
+
     pageFlip = new St.PageFlip(bookEl, {
-      width: Math.max(240, Math.round(rect.width)),
-      height: Math.max(320, Math.round(rect.height)),
-      size: 'stretch',
-      minWidth: 200,
-      maxWidth: 2000,
-      minHeight: 280,
-      maxHeight: 2600,
-      maxShadowOpacity: 0.55,
+      width: fitW,
+      height: fitH,
+      size: 'fixed',
+      maxShadowOpacity: 0.6,
       showCover: false,
       mobileScrollSupport: false,
       usePortrait: true,
       drawShadow: true,
       flippingTime: 560,
       useMouseEvents: true,
-      swipeDistance: 22,
+      swipeDistance: 25,
       clickEventForward: false,
       showPageCorners: true,
-      startPage: ${Math.max(0, startPage)}
+      startPage: Math.min(initialStart, Math.max(0, pageUrls.length - 1))
     });
 
     pageFlip.loadFromHTML(document.querySelectorAll('.page'));
@@ -196,13 +157,21 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     });
   }
 
+  function detectAndMount() {
+    const probe = new Image();
+    probe.onload = () => {
+      const ratio = (probe.naturalWidth && probe.naturalHeight)
+        ? (probe.naturalWidth / probe.naturalHeight)
+        : 0.707;
+      mountBookWithAspect(ratio);
+    };
+    probe.onerror = () => mountBookWithAspect(0.707);
+    probe.src = pageUrls[0] || '';
+  }
+
   window.setZoomLevel = function(delta) {
     zoom = Math.max(1, Math.min(3.5, zoom + delta));
-    if (zoom <= 1.03) {
-      zoom = 1;
-      panX = 0;
-      panY = 0;
-    }
+    if (zoom <= 1.03) { zoom = 1; panX = 0; panY = 0; }
     applyZoomTransform();
   };
 
@@ -214,7 +183,7 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     if (pageFlip && zoom <= 1.03) pageFlip.flipPrev('bottom');
   };
 
-  stageEl.addEventListener('touchstart', (e) => {
+  wrapEl.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -223,50 +192,37 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
       return;
     }
     const t = e.touches[0];
-    tapStartX = t.clientX;
-    tapStartY = t.clientY;
-    panStartX = t.clientX - panX;
-    panStartY = t.clientY - panY;
-    tapStartTime = Date.now();
-    tapMoved = false;
+    tapStartX = t.clientX; tapStartY = t.clientY;
+    panStartX = t.clientX - panX; panStartY = t.clientY - panY;
+    tapStartTime = Date.now(); tapMoved = false;
   }, { passive: true });
 
-  stageEl.addEventListener('touchmove', (e) => {
+  wrapEl.addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
       zoom = Math.max(1, Math.min(3.5, pinchStartZoom * (dist / (pinchStartDist || 1))));
-      if (zoom <= 1.03) {
-        zoom = 1;
-        panX = 0;
-        panY = 0;
-      }
+      if (zoom <= 1.03) { zoom = 1; panX = 0; panY = 0; }
       applyZoomTransform();
       return;
     }
-
     const t = e.touches[0];
-    if (Math.hypot(t.clientX - tapStartX, t.clientY - tapStartY) > 8) {
-      tapMoved = true;
-    }
-
+    if (Math.hypot(t.clientX - tapStartX, t.clientY - tapStartY) > 8) tapMoved = true;
     if (zoom > 1.03) {
-      panX = t.clientX - panStartX;
-      panY = t.clientY - panStartY;
+      panX = t.clientX - panStartX; panY = t.clientY - panStartY;
       applyZoomTransform();
     }
   }, { passive: true });
 
-  stageEl.addEventListener('touchend', () => {
+  wrapEl.addEventListener('touchend', () => {
     const dt = Date.now() - tapStartTime;
     const W = window.innerWidth;
     if (!tapMoved && dt < 240) {
       const now = Date.now();
       if (now - lastTapTime < 280) {
         zoom = zoom > 1.2 ? 1 : 2.1;
-        panX = 0;
-        panY = 0;
+        panX = 0; panY = 0;
         applyZoomTransform();
       } else if (tapStartX > W * 0.22 && tapStartX < W * 0.78) {
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'TOGGLE_UI' }));
@@ -275,7 +231,7 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     }
   });
 
-  window.addEventListener('load', initFlipBook);
+  window.addEventListener('load', detectAndMount);
 </script>
 </body>
 </html>
@@ -285,7 +241,7 @@ export default function PageCurlReader({
   visible,
   item,
   chapters = [],
-  initialPageIndex = 0,
+  initialPage = 0,
   onPageProgress,
   onSelectChapter,
   currentUser,
@@ -296,37 +252,74 @@ export default function PageCurlReader({
   onClose,
 }) {
   const [uiVisible, setUiVisible] = useState(true);
-  const [pageIdx, setPageIdx] = useState(initialPageIndex);
+  const [pageIdx, setPageIdx] = useState(initialPage || 0);
+  const [resolvedPages, setResolvedPages] = useState([]);
+  const [loadingOffline, setLoadingOffline] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const webRef = useRef(null);
 
+  // Resolve both remote URLs and local offline file:// URIs into WebView-safe data URLs
   useEffect(() => {
-    setPageIdx(initialPageIndex || 0);
-  }, [item?.id, initialPageIndex]);
+    if (!item) return;
+    const rawPages =
+      item.pages && item.pages.length > 0
+        ? item.pages
+        : [item.pageUrl || item.coverUrl];
+
+    setPageIdx(initialPage || 0);
+
+    const hasLocal = rawPages.some((p) => p && p.startsWith("file://"));
+    if (!hasLocal) {
+      setResolvedPages(rawPages);
+      return;
+    }
+
+    setLoadingOffline(true);
+    Promise.all(
+      rawPages.map(async (p) => {
+        if (p && p.startsWith("file://")) {
+          try {
+            const b64 = await FileSystem.readAsStringAsync(p, {
+              encoding: FileSystem.EncodingType.Base64,
+            });
+            return `data:image/jpeg;base64,${b64}`;
+          } catch {
+            return p;
+          }
+        }
+        return p;
+      })
+    ).then((converted) => {
+      setResolvedPages(converted);
+      setLoadingOffline(false);
+    });
+  }, [item?.id, initialPage]);
 
   if (!item) return null;
-  const pages =
+  const rawPages =
     item.pages && item.pages.length > 0
       ? item.pages
       : [item.pageUrl || item.coverUrl];
-  const isOwner =
+
+  const canDelete =
     currentUser?.isHeadAdmin ||
-    item.authorId === currentUser.firebaseUid ||
-    item.authorName === currentUser.username;
+    currentUser?.customUid === "EDU-AMNIN" ||
+    item.authorId === currentUser?.firebaseUid ||
+    item.authorName === currentUser?.username;
 
   const saveCurrentPage = async () => {
-    const url = pages[pageIdx];
+    const url = rawPages[pageIdx];
     if (!url) return;
     setSaving(true);
     try {
       let localUri = url;
-      if (url.startsWith("http")) {
-        const fileUri =
+      if (!url.startsWith("file://")) {
+        const dest =
           FileSystem.documentDirectory + `page_${pageIdx + 1}_${Date.now()}.jpg`;
-        const { uri } = await FileSystem.downloadAsync(url, fileUri);
-        localUri = uri;
+        const dl = await FileSystem.downloadAsync(url, dest);
+        localUri = dl.uri;
       }
       const { status } = await MediaLibrary.requestPermissionsAsync();
       if (status === "granted") {
@@ -342,30 +335,34 @@ export default function PageCurlReader({
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose}>
       <View style={styles.container}>
-        <WebView
-          key={`${item.id}_${initialPageIndex}`}
-          ref={webRef}
-          originWhitelist={["*"]}
-          source={{ html: buildStPageFlipHtml(pages, initialPageIndex) }}
-          javaScriptEnabled
-          domStorageEnabled
-          allowFileAccess
-          allowUniversalAccessFromFileURLs
-          mixedContentMode="always"
-          onMessage={(e) => {
-            try {
-              const msg = JSON.parse(e.nativeEvent.data);
-              if (msg.type === "TOGGLE_UI") setUiVisible((v) => !v);
-              if (msg.type === "PAGE_CHANGE") {
-                setPageIdx(msg.index);
-                if (onPageProgress) {
-                  onPageProgress(item, msg.index, pages.length);
+        {loadingOffline || resolvedPages.length === 0 ? (
+          <View style={styles.loaderCenter}>
+            <ActivityIndicator size="large" color="#0084FF" />
+          </View>
+        ) : (
+          <WebView
+            key={`${item.id}_${initialPage}`}
+            ref={webRef}
+            originWhitelist={["*"]}
+            source={{ html: buildStPageFlipHtml(resolvedPages, initialPage) }}
+            javaScriptEnabled
+            domStorageEnabled
+            allowFileAccess
+            mixedContentMode="always"
+            onMessage={(e) => {
+              try {
+                const msg = JSON.parse(e.nativeEvent.data);
+                if (msg.type === "TOGGLE_UI") setUiVisible((v) => !v);
+                if (msg.type === "PAGE_CHANGE") {
+                  setPageIdx(msg.index);
+                  onPageProgress &&
+                    onPageProgress(item, msg.index, rawPages.length);
                 }
-              }
-            } catch {}
-          }}
-          style={{ flex: 1, backgroundColor: "#000000" }}
-        />
+              } catch {}
+            }}
+            style={{ flex: 1, backgroundColor: "#000000" }}
+          />
+        )}
 
         {uiVisible && (
           <View style={styles.topWrapper}>
@@ -381,7 +378,10 @@ export default function PageCurlReader({
                   {item.subject} • {item.chapter}
                 </Text>
               </View>
-              <TouchableOpacity onPress={onToggleBookmark} style={styles.iconBtn}>
+              <TouchableOpacity
+                onPress={onToggleBookmark}
+                style={styles.iconBtn}
+              >
                 <Bookmark
                   color={isBookmarked ? "#0084FF" : "#FFFFFF"}
                   fill={isBookmarked ? "#0084FF" : "none"}
@@ -394,7 +394,7 @@ export default function PageCurlReader({
               >
                 <Share2 color="#FFFFFF" size={19} />
               </TouchableOpacity>
-              {isOwner && (
+              {canDelete && onDelete && (
                 <TouchableOpacity
                   onPress={() => setConfirmDel(true)}
                   style={styles.iconBtn}
@@ -470,18 +470,22 @@ export default function PageCurlReader({
               <TouchableOpacity
                 style={styles.smallBtn}
                 onPress={() =>
-                  webRef.current?.injectJavaScript("window.flipPrevPage(); true;")
+                  webRef.current?.injectJavaScript(
+                    "window.flipPrevPage(); true;"
+                  )
                 }
               >
                 <ChevronLeft color="#FFFFFF" size={16} />
               </TouchableOpacity>
               <Text style={styles.pageCounter}>
-                {pageIdx + 1} / {pages.length}
+                {pageIdx + 1} / {rawPages.length}
               </Text>
               <TouchableOpacity
                 style={styles.smallBtn}
                 onPress={() =>
-                  webRef.current?.injectJavaScript("window.flipNextPage(); true;")
+                  webRef.current?.injectJavaScript(
+                    "window.flipNextPage(); true;"
+                  )
                 }
               >
                 <ChevronRight color="#FFFFFF" size={16} />
@@ -524,6 +528,12 @@ export default function PageCurlReader({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
+  loaderCenter: {
+    flex: 1,
+    backgroundColor: "#000000",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   topWrapper: {
     position: "absolute",
     top: 0,
