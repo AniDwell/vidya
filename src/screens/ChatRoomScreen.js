@@ -9,17 +9,18 @@ import * as Haptics from "expo-haptics";
 import Svg, { Path } from "react-native-svg";
 import {
   ArrowLeft, Pin, Forward, RotateCcw, Reply, Image as ImageIcon, Camera,
-  Smile, BookOpen, Link2, Plus, ChevronDown, BellOff, FolderInput, Eye, Bookmark
+  Smile, BookOpen, Link2, Plus, ChevronDown, BellOff, FolderInput, Eye, Bookmark, Trash2, Check, X
 } from "lucide-react-native";
 import {
   collection, addDoc, query, orderBy, onSnapshot, doc, updateDoc, deleteDoc, where, arrayUnion, arrayRemove, increment
 } from "firebase/firestore";
 import { db, uploadImageToHost } from "../config/firebase";
-import { HalfBottomSheet, FullPfpModal } from "../components/BottomSheetModal";
+import { HalfBottomSheet, FullPfpModal, InstagramShareSheet, ConfirmModal } from "../components/BottomSheetModal";
 import ChatWallpaperSvg from "../components/ChatWallpaperSvg";
 import MediaEditorModal from "../components/MediaEditorModal";
 
-const REACTIONS = ["❤️", "😂", "🔥", "👍", "😮"];
+const DEFAULT_REACTIONS = ["❤️", "😂", "🔥", "👍", "😮"];
+const EXTRA_EMOJIS = ["😍", "🥳", "😭", "🤯", "👏", "🙌", "💯", "🎉", "🤔", "🙏", "😎", "💀", "✨", "📚", "🚀", "🤝"];
 
 function CustomSendSvg() {
   return (
@@ -47,7 +48,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState(null);
-  const [selectedMsg, setSelectedMsg] = useState(null);
+
+  // Multi-select state (Long press to enter multi-select)
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [customEmojiOpen, setCustomEmojiOpen] = useState(false);
+  const [customEmojiInput, setCustomEmojiInput] = useState("");
+  const lastTapMap = useRef({});
 
   // Scroll & Jump-to-Latest Button
   const flatListRef = useRef(null);
@@ -55,16 +61,19 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const prevMsgCount = useRef(0);
 
-  // Chat Info Modal (Big PFP + Settings + Shared Media/Links/Books)
+  // Chat Info Modal
   const [infoOpen, setInfoOpen] = useState(false);
-  const [infoTab, setInfoTab] = useState("MEDIA"); // "MEDIA" | "LINKS" | "BOOKS"
+  const [infoTab, setInfoTab] = useState("MEDIA");
+  const [mediaToDelete, setMediaToDelete] = useState(null);
 
-  // Media Editor (Crop / Flip / Revert / Doodle / Text / View Once-Twice)
+  // Media Editor
   const [editorBase64, setEditorBase64] = useState(null);
 
-  // Forward, Stickers, Community Syllabus Link, PFP Zoom Viewer
-  const [forwardMsg, setForwardMsg] = useState(null);
+  // Instagram-style Forward Sheet
+  const [forwardMessages, setForwardMessages] = useState([]);
   const [myChats, setMyChats] = useState([]);
+
+  // Stickers, Syllabus Link, PFP Viewer
   const [stickerSheetOpen, setStickerSheetOpen] = useState(false);
   const [stickerPacks, setStickerPacks] = useState([]);
   const [creatingPack, setCreatingPack] = useState(false);
@@ -76,6 +85,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [pfpModal, setPfpModal] = useState({ visible: false, url: "", name: "" });
 
   const isCommunityReadOnly = type === "COMMUNITY" && adminId !== currentUser.firebaseUid;
+  const isMultiSelectMode = selectedIds.length > 0;
+  const singleSelectedMsg =
+    selectedIds.length === 1 ? messages.find((m) => m.id === selectedIds[0]) : null;
 
   useEffect(() => {
     return onSnapshot(doc(db, "chats", chatId), (snap) => {
@@ -102,7 +114,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setMessages(list);
 
-      // Mark seen
       updateDoc(doc(db, "chats", chatId), {
         [`seenBy.${currentUser.firebaseUid}`]: Date.now(),
         [`unreadCounts.${currentUser.firebaseUid}`]: 0,
@@ -194,11 +205,88 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
   };
 
+  // Multi-select toggle
+  const toggleMessageSelection = (msgId) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedIds((prev) =>
+      prev.includes(msgId) ? prev.filter((x) => x !== msgId) : [...prev, msgId]
+    );
+  };
+
+  // Bulk delete selected messages (text, shared images, shared books)
+  const deleteSelectedMessages = async () => {
+    const toDelete = [...selectedIds];
+    setSelectedIds([]);
+    for (const mid of toDelete) {
+      await deleteDoc(doc(db, "chats", chatId, "messages", mid)).catch(() => {});
+    }
+  };
+
+  // Double-tap to quick react ❤️
+  const handleBubblePress = async (msg) => {
+    if (isMultiSelectMode) {
+      toggleMessageSelection(msg.id);
+      return;
+    }
+    const now = Date.now();
+    const prev = lastTapMap.current[msg.id] || 0;
+    if (now - prev < 300) {
+      lastTapMap.current[msg.id] = 0;
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const currentEmoji = msg.reactions?.[currentUser.firebaseUid];
+      await applyReaction(msg, currentEmoji === "❤️" ? null : "❤️");
+    } else {
+      lastTapMap.current[msg.id] = now;
+    }
+  };
+
+  const applyReaction = async (msg, emoji) => {
+    if (!msg) return;
+    await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
+      [`reactions.${currentUser.firebaseUid}`]: emoji,
+    });
+    if (emoji) {
+      await updateDoc(doc(db, "chats", chatId), {
+        lastReactionText: `${currentUser.username} reacted ${emoji} to a message`,
+        updatedAt: Date.now(),
+      });
+    }
+    setSelectedIds([]);
+    setCustomEmojiOpen(false);
+    setCustomEmojiInput("");
+  };
+
+  // Open Image in Editing Menu automatically when clicked in chat
+  const openImageInEditor = async (msg) => {
+    if (isMultiSelectMode) {
+      toggleMessageSelection(msg.id);
+      return;
+    }
+    const views = msg.viewedBy?.[currentUser.firebaseUid] || 0;
+    if (msg.viewLimit > 0 && msg.senderId !== currentUser.firebaseUid) {
+      if (views >= msg.viewLimit) return;
+      await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
+        [`viewedBy.${currentUser.firebaseUid}`]: views + 1,
+      });
+    }
+    try {
+      const localPath = FileSystem.cacheDirectory + `edit_${Date.now()}.jpg`;
+      const { uri } = await FileSystem.downloadAsync(msg.imageUrl, localPath);
+      const b64 = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      setEditorBase64(b64);
+    } catch {
+      // Fallback to fullscreen zoom viewer if download fails
+      setPfpModal({ visible: true, url: msg.imageUrl, name: msg.senderName });
+    }
+  };
+
   const openMediaPicker = async (useCamera) => {
     const fn = useCamera ? ImagePicker.launchCameraAsync : ImagePicker.launchImageLibraryAsync;
     const res = await fn({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.75,
+      quality: 0.78,
     });
     if (!res.canceled && res.assets?.[0]?.uri) {
       const b64 = await FileSystem.readAsStringAsync(res.assets[0].uri, {
@@ -214,26 +302,36 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     setEditorBase64(null);
   };
 
-  const openMediaMessage = async (msg) => {
-    const views = msg.viewedBy?.[currentUser.firebaseUid] || 0;
-    if (msg.viewLimit > 0 && msg.senderId !== currentUser.firebaseUid) {
-      if (views >= msg.viewLimit) return;
-      await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
-        [`viewedBy.${currentUser.firebaseUid}`]: views + 1,
+  // Multi-chat Instagram Forward handler
+  const handleForwardToSelectedChats = async (chosenChats) => {
+    for (const targetChat of chosenChats) {
+      for (const m of forwardMessages) {
+        await addDoc(collection(db, "chats", targetChat.id, "messages"), {
+          text: m.text || "",
+          imageUrl: m.imageUrl || null,
+          stickerUrl: m.stickerUrl || null,
+          bookId: m.bookId || null,
+          bookTitle: m.bookTitle || null,
+          bookCover: m.bookCover || null,
+          forwarded: true,
+          senderId: currentUser.firebaseUid,
+          senderName: currentUser.username,
+          senderPhoto: currentUser.photoUrl,
+          reactions: {},
+          pinned: false,
+          createdAt: Date.now(),
+        });
+      }
+      await updateDoc(doc(db, "chats", targetChat.id), {
+        lastMessage:
+          forwardMessages.length > 1
+            ? `Forwarded ${forwardMessages.length} messages`
+            : forwardMessages[0]?.text || "Forwarded media",
+        updatedAt: Date.now(),
       });
     }
-    setPfpModal({ visible: true, url: msg.imageUrl, name: msg.senderName });
-  };
-
-  const addReaction = async (msg, emoji) => {
-    await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
-      [`reactions.${currentUser.firebaseUid}`]: emoji,
-    });
-    await updateDoc(doc(db, "chats", chatId), {
-      lastReactionText: `${currentUser.username} reacted ${emoji} to a message`,
-      updatedAt: Date.now(),
-    });
-    setSelectedMsg(null);
+    setForwardMessages([]);
+    setSelectedIds([]);
   };
 
   const toggleBookmark = async (bookId) => {
@@ -248,26 +346,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), {
       [`${field}.${currentUser.firebaseUid}`]: !val,
     });
-  };
-
-  const handleForwardToChat = async (targetChat) => {
-    if (!forwardMsg) return;
-    await addDoc(collection(db, "chats", targetChat.id, "messages"), {
-      text: forwardMsg.text || "",
-      imageUrl: forwardMsg.imageUrl || null,
-      stickerUrl: forwardMsg.stickerUrl || null,
-      bookId: forwardMsg.bookId || null,
-      bookTitle: forwardMsg.bookTitle || null,
-      bookCover: forwardMsg.bookCover || null,
-      forwarded: true,
-      senderId: currentUser.firebaseUid,
-      senderName: currentUser.username,
-      senderPhoto: currentUser.photoUrl,
-      reactions: {},
-      pinned: false,
-      createdAt: Date.now(),
-    });
-    setForwardMsg(null);
   };
 
   const addStickerToNewPack = async () => {
@@ -303,7 +381,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     (chatMeta?.linkedSyllabusIds || []).includes(s.id)
   );
 
-  const sharedMedia = messages.filter((m) => m.imageUrl && (!m.viewLimit || m.viewLimit === 0));
+  const sharedMedia = messages.filter((m) => m.imageUrl && !m.bookId && (!m.viewLimit || m.viewLimit === 0));
   const sharedLinks = messages.filter((m) => (m.text || "").includes("http"));
   const sharedBooks = messages.filter((m) => m.bookId);
 
@@ -317,38 +395,102 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
   return (
     <View style={styles.container}>
-      {/* Scattered Education / Science SVG Background */}
       <ChatWallpaperSvg />
 
-      {/* Top Header with Back Button + Clickable Profile Info */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 6, marginRight: 4 }}>
-          <ArrowLeft color="#FFFFFF" size={22} />
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.headerProfileTap} onPress={() => setInfoOpen(true)}>
-          <Image
-            source={otherPhoto ? { uri: otherPhoto } : require("../../assets/icon.png")}
-            style={styles.headerAvatar}
-          />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
-            <Text style={styles.headerSub} numberOfLines={1}>
-              {activeTypers.length > 0
-                ? `${activeTypers.join(", ")} is typing...`
-                : otherUserLive?.lastActive
-                ? formatLastOnline(otherUserLive.lastActive)
-                : type}
-            </Text>
-          </View>
-        </TouchableOpacity>
-
-        {type === "COMMUNITY" && adminId === currentUser.firebaseUid && (
-          <TouchableOpacity style={styles.linkBtn} onPress={() => setSyllabusLinkSheet(true)}>
-            <Link2 color="#0084FF" size={16} />
+      {/* Top Header OR Multi-Select Action Bar */}
+      {isMultiSelectMode ? (
+        <View style={styles.selectHeader}>
+          <TouchableOpacity onPress={() => setSelectedIds([])} style={{ padding: 6 }}>
+            <X color="#FFFFFF" size={22} />
           </TouchableOpacity>
-        )}
-      </View>
+          <Text style={styles.selectCount}>{selectedIds.length} Selected</Text>
+          <View style={{ flexDirection: "row", gap: 14, alignItems: "center" }}>
+            {singleSelectedMsg && (
+              <>
+                <TouchableOpacity
+                  onPress={() => {
+                    setReplyTo(singleSelectedMsg);
+                    setSelectedIds([]);
+                  }}
+                >
+                  <Reply color="#FFFFFF" size={20} />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={async () => {
+                    await updateDoc(doc(db, "chats", chatId, "messages", singleSelectedMsg.id), {
+                      pinned: !singleSelectedMsg.pinned,
+                    });
+                    setSelectedIds([]);
+                  }}
+                >
+                  <Pin color="#0084FF" size={20} />
+                </TouchableOpacity>
+              </>
+            )}
+            <TouchableOpacity
+              onPress={() => {
+                const msgs = messages.filter((m) => selectedIds.includes(m.id));
+                setForwardMessages(msgs);
+              }}
+            >
+              <Forward color="#0084FF" size={21} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={deleteSelectedMessages}>
+              <Trash2 color="#EF4444" size={21} />
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => navigation.goBack()} style={{ padding: 6, marginRight: 4 }}>
+            <ArrowLeft color="#FFFFFF" size={22} />
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.headerProfileTap} onPress={() => setInfoOpen(true)}>
+            <Image
+              source={otherPhoto ? { uri: otherPhoto } : require("../../assets/icon.png")}
+              style={styles.headerAvatar}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
+              <Text style={styles.headerSub} numberOfLines={1}>
+                {activeTypers.length > 0
+                  ? `${activeTypers.join(", ")} is typing...`
+                  : otherUserLive?.lastActive
+                  ? formatLastOnline(otherUserLive.lastActive)
+                  : type}
+              </Text>
+            </View>
+          </TouchableOpacity>
+
+          {type === "COMMUNITY" && adminId === currentUser.firebaseUid && (
+            <TouchableOpacity style={styles.linkBtn} onPress={() => setSyllabusLinkSheet(true)}>
+              <Link2 color="#0084FF" size={16} />
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* Quick Reaction Bar with + Custom Emoji Button when 1 message is selected */}
+      {singleSelectedMsg && (
+        <View style={styles.quickReactBar}>
+          {DEFAULT_REACTIONS.map((emoji) => (
+            <TouchableOpacity
+              key={emoji}
+              style={styles.reactChip}
+              onPress={() => applyReaction(singleSelectedMsg, emoji)}
+            >
+              <Text style={{ fontSize: 20 }}>{emoji}</Text>
+            </TouchableOpacity>
+          ))}
+          <TouchableOpacity
+            style={styles.plusReactBtn}
+            onPress={() => setCustomEmojiOpen(true)}
+          >
+            <Plus color="#FFFFFF" size={18} />
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Linked Syllabus Strip */}
       {type === "COMMUNITY" && linkedSyllabusItems.length > 0 && (
@@ -391,7 +533,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         scrollEventThrottle={100}
         renderItem={({ item, index }) => {
           const isMe = item.senderId === currentUser.firebaseUid;
-          const reactionValues = Object.values(item.reactions || {});
+          const isSelected = selectedIds.includes(item.id);
+          const reactionValues = Object.values(item.reactions || {}).filter(Boolean);
           const myViews = item.viewedBy?.[currentUser.firebaseUid] || 0;
           const isExpired = item.viewLimit > 0 && !isMe && myViews >= item.viewLimit;
 
@@ -405,10 +548,25 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               renderRightActions={() => <View style={styles.swipeIcon}><Forward color="#0084FF" size={20} /></View>}
               onSwipeableRightOpen={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                setForwardMsg(item);
+                setForwardMessages([item]);
               }}
             >
-              <View style={[styles.msgRow, isMe && { justifyContent: "flex-end" }]}>
+              <TouchableOpacity
+                activeOpacity={0.9}
+                onPress={() => handleBubblePress(item)}
+                onLongPress={() => toggleMessageSelection(item.id)}
+                style={[
+                  styles.msgRow,
+                  isMe && { justifyContent: "flex-end" },
+                  isSelected && styles.selectedRowHighlight,
+                ]}
+              >
+                {isMultiSelectMode && (
+                  <View style={[styles.rowCheck, isSelected && styles.rowCheckActive]}>
+                    {isSelected && <Check color="#FFFFFF" size={12} />}
+                  </View>
+                )}
+
                 {!isMe && (
                   <TouchableOpacity
                     onPress={() =>
@@ -423,12 +581,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                   </TouchableOpacity>
                 )}
 
-                <TouchableOpacity
-                  activeOpacity={0.88}
-                  onLongPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    setSelectedMsg(item);
-                  }}
+                <View
                   style={[
                     styles.bubble,
                     isMe ? styles.myBubble : styles.otherBubble,
@@ -449,16 +602,18 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     <Image source={{ uri: item.stickerUrl }} style={styles.stickerImg} />
                   )}
 
-                  {/* Instagram-style Shared Book Card */}
+                  {/* Shared Book Card */}
                   {item.bookId && (
                     <TouchableOpacity
                       style={styles.bookBubbleCard}
-                      onPress={() =>
+                      onLongPress={() => toggleMessageSelection(item.id)}
+                      onPress={() => {
+                        if (isMultiSelectMode) return toggleMessageSelection(item.id);
                         navigation.navigate("MainTabs", {
                           screen: "Syllabus",
                           params: { openItemId: item.bookId },
-                        })
-                      }
+                        });
+                      }}
                     >
                       <Image source={{ uri: item.bookCover || item.imageUrl }} style={styles.bookBubbleCover} />
                       <View style={styles.bookBubbleFooter}>
@@ -477,12 +632,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     </TouchableOpacity>
                   )}
 
-                  {/* Shared Image with View Once / Twice / Unlimited */}
+                  {/* Shared Image: Clicking automatically opens Editing Menu */}
                   {item.imageUrl && !item.bookId && (
                     item.viewLimit > 0 ? (
                       <TouchableOpacity
                         style={[styles.ephemeralCard, isExpired && { opacity: 0.45 }]}
-                        onPress={() => openMediaMessage(item)}
+                        onLongPress={() => toggleMessageSelection(item.id)}
+                        onPress={() => openImageInEditor(item)}
                         disabled={isExpired}
                       >
                         <Eye color="#0084FF" size={18} />
@@ -493,7 +649,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         </Text>
                       </TouchableOpacity>
                     ) : (
-                      <TouchableOpacity onPress={() => openMediaMessage(item)}>
+                      <TouchableOpacity
+                        onLongPress={() => toggleMessageSelection(item.id)}
+                        onPress={() => openImageInEditor(item)}
+                      >
                         <Image source={{ uri: item.imageUrl }} style={styles.instaMediaImg} />
                       </TouchableOpacity>
                     )
@@ -503,11 +662,11 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
                   {reactionValues.length > 0 && (
                     <View style={styles.reactionPill}>
-                      <Text style={{ fontSize: 12 }}>{reactionValues.slice(0, 4).join(" ")}</Text>
+                      <Text style={{ fontSize: 12 }}>{reactionValues.slice(0, 5).join(" ")}</Text>
                     </View>
                   )}
-                </TouchableOpacity>
-              </View>
+                </View>
+              </TouchableOpacity>
 
               {index === messages.length - 1 && showSeenUnderLast && (
                 <Text style={styles.seenLabel}>Seen</Text>
@@ -517,7 +676,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }}
       />
 
-      {/* Floating Down-Arrow Button when scrolled up / new message arrives */}
+      {/* Down Arrow Button to Jump to Latest Message */}
       {(!isAtBottom || hasNewBelow) && (
         <TouchableOpacity
           style={styles.jumpDownBtn}
@@ -574,7 +733,42 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Chat Info Screen Modal (Big PFP + Settings + Shared Media/Links/Books) */}
+      {/* Custom Reaction Emoji Picker (+ Icon in Reaction Bar) */}
+      <HalfBottomSheet
+        visible={customEmojiOpen}
+        onClose={() => setCustomEmojiOpen(false)}
+        title="Choose Reaction Emoji"
+      >
+        <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+          <TextInput
+            style={[styles.packInput, { flex: 1 }]}
+            placeholder="Or type any emoji from keyboard..."
+            placeholderTextColor="#64748B"
+            value={customEmojiInput}
+            onChangeText={setCustomEmojiInput}
+          />
+          <TouchableOpacity
+            style={styles.emojiSendBtn}
+            onPress={() => customEmojiInput.trim() && applyReaction(singleSelectedMsg, customEmojiInput.trim())}
+          >
+            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>React</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+          {EXTRA_EMOJIS.map((em) => (
+            <TouchableOpacity
+              key={em}
+              style={styles.emojiGridCell}
+              onPress={() => applyReaction(singleSelectedMsg, em)}
+            >
+              <Text style={{ fontSize: 26 }}>{em}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </HalfBottomSheet>
+
+      {/* Chat Info Screen (Big PFP + Pinch Zoom + Settings + Delete Shared Media & Books) */}
       <Modal visible={infoOpen} animationType="slide" onRequestClose={() => setInfoOpen(false)}>
         <View style={styles.infoContainer}>
           <View style={styles.infoHeader}>
@@ -600,7 +794,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               {otherUserLive?.lastActive ? formatLastOnline(otherUserLive.lastActive) : type}
             </Text>
 
-            {/* Quick Settings Row */}
             <View style={styles.settingsRow}>
               <TouchableOpacity style={styles.settingChip} onPress={() => toggleChatFlag("mutedBy")}>
                 <BellOff color="#0084FF" size={18} />
@@ -622,7 +815,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               </TouchableOpacity>
             </View>
 
-            {/* Shared Media / Links / Books Tabs */}
             <View style={styles.sharedTabs}>
               {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
                 <TouchableOpacity
@@ -638,13 +830,23 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             {infoTab === "MEDIA" && (
               <View style={styles.mediaGrid}>
                 {sharedMedia.map((m) => (
-                  <TouchableOpacity
-                    key={m.id}
-                    style={styles.mediaTile}
-                    onPress={() => setPfpModal({ visible: true, url: m.imageUrl, name: m.senderName })}
-                  >
-                    <Image source={{ uri: m.imageUrl }} style={{ width: "100%", height: "100%" }} />
-                  </TouchableOpacity>
+                  <View key={m.id} style={styles.mediaTile}>
+                    <TouchableOpacity
+                      style={{ flex: 1 }}
+                      onPress={() => {
+                        setInfoOpen(false);
+                        openImageInEditor(m);
+                      }}
+                    >
+                      <Image source={{ uri: m.imageUrl }} style={{ width: "100%", height: "100%" }} />
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.tileDeleteBtn}
+                      onPress={() => setMediaToDelete(m)}
+                    >
+                      <Trash2 color="#FFFFFF" size={13} />
+                    </TouchableOpacity>
+                  </View>
                 ))}
               </View>
             )}
@@ -662,17 +864,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             {infoTab === "BOOKS" && (
               <View style={{ width: "100%", gap: 10 }}>
                 {sharedBooks.map((m) => (
-                  <TouchableOpacity
-                    key={m.id}
-                    style={styles.linkCard}
-                    onPress={() => {
-                      setInfoOpen(false);
-                      navigation.navigate("MainTabs", { screen: "Syllabus", params: { openItemId: m.bookId } });
-                    }}
-                  >
-                    <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{m.bookTitle}</Text>
-                    <Text style={{ color: "#0084FF", fontSize: 12 }}>Open Book</Text>
-                  </TouchableOpacity>
+                  <View key={m.id} style={styles.sharedBookRow}>
+                    <TouchableOpacity
+                      style={{ flex: 1 }}
+                      onPress={() => {
+                        setInfoOpen(false);
+                        navigation.navigate("MainTabs", { screen: "Syllabus", params: { openItemId: m.bookId } });
+                      }}
+                    >
+                      <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>{m.bookTitle}</Text>
+                      <Text style={{ color: "#0084FF", fontSize: 12 }}>Tap to open book</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ padding: 8 }}
+                      onPress={() => setMediaToDelete(m)}
+                    >
+                      <Trash2 color="#EF4444" size={18} />
+                    </TouchableOpacity>
+                  </View>
                 ))}
               </View>
             )}
@@ -680,7 +889,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       </Modal>
 
-      {/* Media Editor Modal */}
+      {/* Confirm Delete Shared Image or Book */}
+      <ConfirmModal
+        visible={!!mediaToDelete}
+        title="Delete Shared Item"
+        message="Remove this shared item from the chat permanently?"
+        confirmText="Delete"
+        danger
+        onConfirm={async () => {
+          await deleteDoc(doc(db, "chats", chatId, "messages", mediaToDelete.id));
+          setMediaToDelete(null);
+        }}
+        onCancel={() => setMediaToDelete(null)}
+      />
+
+      {/* Full Image & Note Editing Studio */}
       <MediaEditorModal
         visible={!!editorBase64}
         base64Image={editorBase64}
@@ -688,73 +911,15 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onSend={handleEditedMediaSend}
       />
 
-      {/* Long-Press Actions Half-Sheet */}
-      <HalfBottomSheet
-        visible={!!selectedMsg}
-        onClose={() => setSelectedMsg(null)}
-        title="Message Actions"
-      >
-        <View style={styles.reactionRow}>
-          {REACTIONS.map((emoji) => (
-            <TouchableOpacity key={emoji} style={styles.reactionTap} onPress={() => addReaction(selectedMsg, emoji)}>
-              <Text style={{ fontSize: 24 }}>{emoji}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        <TouchableOpacity style={styles.sheetRow} onPress={() => { setReplyTo(selectedMsg); setSelectedMsg(null); }}>
-          <Reply color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>Reply</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.sheetRow}
-          onPress={() => { const m = selectedMsg; setSelectedMsg(null); setForwardMsg(m); }}
-        >
-          <Forward color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>Forward</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.sheetRow}
-          onPress={async () => {
-            await updateDoc(doc(db, "chats", chatId, "messages", selectedMsg.id), { pinned: !selectedMsg.pinned });
-            setSelectedMsg(null);
-          }}
-        >
-          <Pin color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>{selectedMsg?.pinned ? "Unpin" : "Pin Message"}</Text>
-        </TouchableOpacity>
-        {selectedMsg?.senderId === currentUser.firebaseUid && (
-          <TouchableOpacity
-            style={styles.sheetRow}
-            onPress={async () => {
-              await deleteDoc(doc(db, "chats", chatId, "messages", selectedMsg.id));
-              setSelectedMsg(null);
-            }}
-          >
-            <RotateCcw color="#EF4444" size={20} />
-            <Text style={[styles.sheetRowText, { color: "#EF4444" }]}>Unsend</Text>
-          </TouchableOpacity>
-        )}
-      </HalfBottomSheet>
-
-      {/* Half-Screen Forward Menu */}
-      <HalfBottomSheet visible={!!forwardMsg} onClose={() => setForwardMsg(null)} title="Forward to Chat">
-        <FlatList
-          data={myChats}
-          keyExtractor={(c) => c.id}
-          renderItem={({ item }) => {
-            const label =
-              item.type === "DIRECT"
-                ? Object.entries(item.userDetails || {}).find(([k]) => k !== currentUser.firebaseUid)?.[1]?.name
-                : item.name;
-            return (
-              <TouchableOpacity style={styles.forwardItem} onPress={() => handleForwardToChat(item)}>
-                <Text style={styles.forwardName}>{label}</Text>
-                <Text style={styles.forwardSend}>Send</Text>
-              </TouchableOpacity>
-            );
-          }}
-        />
-      </HalfBottomSheet>
+      {/* Instagram-Style Multi-Select Forward Sheet */}
+      <InstagramShareSheet
+        visible={forwardMessages.length > 0}
+        onClose={() => setForwardMessages([])}
+        title={`Forward (${forwardMessages.length})`}
+        chats={myChats}
+        currentUserId={currentUser.firebaseUid}
+        onSendToSelected={handleForwardToSelectedChats}
+      />
 
       {/* Public Sticker Drawer */}
       <HalfBottomSheet
@@ -834,6 +999,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         />
       </HalfBottomSheet>
 
+      {/* Pinch-Zoom Full PFP Viewer */}
       <FullPfpModal
         visible={pfpModal.visible}
         imageUrl={pfpModal.url}
@@ -856,6 +1022,36 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
+  selectHeader: {
+    paddingTop: 44,
+    paddingBottom: 12,
+    paddingHorizontal: 14,
+    backgroundColor: "#07192E",
+    flexDirection: "row",
+    alignItems: "center",
+    borderBottomWidth: 1,
+    borderBottomColor: "#0084FF",
+  },
+  selectCount: { color: "#FFFFFF", fontSize: 16, fontWeight: "800", flex: 1, marginLeft: 10 },
+  quickReactBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-around",
+    backgroundColor: "#0B111A",
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  reactChip: { padding: 6, borderRadius: 16, backgroundColor: "#000000" },
+  plusReactBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#0084FF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   headerProfileTap: { flexDirection: "row", alignItems: "center", flex: 1 },
   headerAvatar: { width: 38, height: 38, borderRadius: 19, marginRight: 10, borderWidth: 1, borderColor: "#1E293B" },
   headerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
@@ -866,7 +1062,20 @@ const styles = StyleSheet.create({
   syllabusPillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "600" },
   pinnedBar: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "#0B111A", paddingHorizontal: 14, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: "#1E293B" },
   pinnedText: { color: "#CBD5E1", fontSize: 12, flex: 1 },
-  msgRow: { flexDirection: "row", alignItems: "flex-end", marginBottom: 10, gap: 6 },
+  msgRow: { flexDirection: "row", alignItems: "flex-end", marginBottom: 10, gap: 6, borderRadius: 12, paddingVertical: 2 },
+  selectedRowHighlight: { backgroundColor: "rgba(0,132,255,0.16)", paddingHorizontal: 6 },
+  rowCheck: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1.5,
+    borderColor: "#64748B",
+    justifyContent: "center",
+    alignItems: "center",
+    alignSelf: "center",
+    marginRight: 4,
+  },
+  rowCheckActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
   msgAvatar: { width: 28, height: 28, borderRadius: 14 },
   bubble: { maxWidth: "78%", padding: 11, borderRadius: 18 },
   myBubble: { backgroundColor: "#0084FF", borderBottomRightRadius: 4 },
@@ -909,6 +1118,17 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 6 },
   input: { flex: 1, backgroundColor: "#000000", color: "#FFFFFF", borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9, borderWidth: 1, borderColor: "#1E293B" },
   sendBtn: { backgroundColor: "#0084FF", width: 40, height: 40, borderRadius: 20, justifyContent: "center", alignItems: "center" },
+  emojiSendBtn: { backgroundColor: "#0084FF", paddingHorizontal: 16, borderRadius: 10, justifyContent: "center" },
+  emojiGridCell: {
+    width: 52,
+    height: 52,
+    borderRadius: 12,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    justifyContent: "center",
+    alignItems: "center",
+  },
   infoContainer: { flex: 1, backgroundColor: "#000000" },
   infoHeader: { paddingTop: 46, paddingHorizontal: 14, paddingBottom: 12, backgroundColor: "#0B111A", flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: 1, borderBottomColor: "#1E293B" },
   bigPfp: { width: 112, height: 112, borderRadius: 56, borderWidth: 2, borderColor: "#0084FF", marginBottom: 12 },
@@ -923,11 +1143,24 @@ const styles = StyleSheet.create({
   sharedTabText: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
   mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" },
   mediaTile: { width: "31.5%", aspectRatio: 1, borderRadius: 8, overflow: "hidden", backgroundColor: "#0B111A" },
+  tileDeleteBtn: {
+    position: "absolute",
+    top: 4,
+    right: 4,
+    backgroundColor: "rgba(220,38,38,0.88)",
+    padding: 5,
+    borderRadius: 6,
+  },
   linkCard: { backgroundColor: "#0B111A", borderWidth: 1, borderColor: "#1E293B", borderRadius: 10, padding: 12, marginBottom: 8 },
-  reactionRow: { flexDirection: "row", justifyContent: "space-around", marginBottom: 14 },
-  reactionTap: { backgroundColor: "#000000", padding: 10, borderRadius: 24, borderWidth: 1, borderColor: "#1E293B" },
-  sheetRow: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: "#1E293B" },
-  sheetRowText: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
+  sharedBookRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 10,
+    padding: 12,
+  },
   forwardItem: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: "#1E293B" },
   forwardName: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
   forwardSend: { color: "#0084FF", fontWeight: "700", fontSize: 13 },
