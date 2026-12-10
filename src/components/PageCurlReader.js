@@ -1,281 +1,293 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView
+  View,
+  Text,
+  Modal,
+  TouchableOpacity,
+  StyleSheet,
+  ActivityIndicator,
+  ScrollView,
 } from "react-native";
 import { WebView } from "react-native-webview";
 import * as FileSystem from "expo-file-system";
 import * as MediaLibrary from "expo-media-library";
-import { X, Download, Bookmark, Share2, Trash2, ZoomIn, ZoomOut } from "lucide-react-native";
+import {
+  X,
+  Download,
+  Bookmark,
+  Share2,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react-native";
 import { ConfirmModal } from "./BottomSheetModal";
 
-const buildReaderHtml = (pages) => `
+const buildStPageFlipHtml = (pages) => `
 <!DOCTYPE html>
 <html>
 <head>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=yes">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=no" />
 <style>
-  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
-  html, body { width: 100%; height: 100%; background: #000000; overflow: hidden; touch-action: none; }
-  #stage { position: relative; width: 100vw; height: 100vh; overflow: hidden; background: #000000; }
-  canvas { display: block; width: 100vw; height: 100vh; }
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    background: #000000;
+    overflow: hidden;
+    touch-action: none;
+    font-family: system-ui, -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  }
+  .wrap {
+    width: 100vw;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    background: #000000;
+    overflow: hidden;
+  }
+  #zoom-layer {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform-origin: center center;
+    transition: transform 0.06s linear;
+  }
+  .book-shell {
+    width: 100vw;
+    height: 100vh;
+    max-width: 100%;
+    max-height: 100%;
+  }
+  #book {
+    width: 100%;
+    height: 100%;
+    background: #000000;
+    overflow: hidden;
+    touch-action: none;
+  }
+  .page {
+    width: 100%;
+    height: 100%;
+    background: #05080F;
+    overflow: hidden;
+  }
+  .page-content {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: #000000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .page-content img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    pointer-events: none;
+  }
+  .page-loader {
+    position: absolute;
+    color: #0084FF;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .spine-crease {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 18px;
+    background: linear-gradient(to right, rgba(0,0,0,0.65), rgba(255,255,255,0.04), transparent);
+    pointer-events: none;
+  }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.min.js"
+  onerror="this.onerror=null;this.src='https://unpkg.com/page-flip@2.0.7/dist/js/page-flip.browser.min.js';"></script>
 </head>
 <body>
-<div id="stage"><canvas id="book"></canvas></div>
+<div class="wrap" id="wrap">
+  <div id="zoom-layer">
+    <div class="book-shell">
+      <div id="book">
+        ${pages
+          .map(
+            (url, idx) => `
+          <div class="page" data-density="soft">
+            <div class="page-content">
+              <span class="page-loader" id="ldr-${idx}">Loading page ${idx + 1}...</span>
+              <img
+                src="${url}"
+                onload="var el=document.getElementById('ldr-${idx}'); if(el) el.style.display='none';"
+                onerror="var el=document.getElementById('ldr-${idx}'); if(el){ el.innerText='Failed to load page ${idx + 1}'; el.style.color='#EF4444'; }"
+              />
+              <div class="spine-crease"></div>
+            </div>
+          </div>`
+          )
+          .join("")}
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
-  const pageUrls = ${JSON.stringify(pages)};
-  const canvas = document.getElementById('book');
-  const ctx = canvas.getContext('2d');
-  let W = window.innerWidth, H = window.innerHeight;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-  function resize() {
-    W = window.innerWidth; H = window.innerHeight;
-    canvas.width = W * dpr; canvas.height = H * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    render();
-  }
-  window.addEventListener('resize', resize);
-
-  const imgStatus = pageUrls.map(() => 'loading');
-  const images = pageUrls.map((u, idx) => {
-    const img = new Image();
-    img.onload = () => {
-      imgStatus[idx] = 'loaded';
-      render();
-    };
-    img.onerror = () => {
-      imgStatus[idx] = 'error';
-      render();
-    };
-    img.src = u;
-    return img;
-  });
-
-  let current = 0;
+  let pageFlip = null;
   let zoom = 1;
-  let panX = 0, panY = 0;
+  let panX = 0;
+  let panY = 0;
 
-  let dragging = false;
-  let dragDir = 0;
-  let curlX = W, curlY = H * 0.5;
-  let startX = 0, startY = 0, startTime = 0;
-  let moved = false;
+  // Touch tracking for pinch zoom, pan, and center tap UI toggle
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+  let panStartX = 0;
+  let panStartY = 0;
+  let tapStartX = 0;
+  let tapStartY = 0;
+  let tapStartTime = 0;
+  let tapMoved = false;
+  let lastTapTime = 0;
 
-  let pinchDist = 0, startZoom = 1, lastTap = 0;
+  const zoomLayer = document.getElementById('zoom-layer');
+  const bookEl = document.getElementById('book');
+  const wrapEl = document.getElementById('wrap');
 
-  function drawImageFit(idx, z = 1, px = 0, py = 0) {
-    const img = images[idx];
-    const st = imgStatus[idx];
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, W, H);
+  function applyZoomTransform() {
+    zoomLayer.style.transform = 'translate(' + panX + 'px, ' + panY + 'px) scale(' + zoom + ')';
+    // Disable StPageFlip pointer capture while zoomed in so dragging pans smoothly
+    bookEl.style.pointerEvents = zoom > 1.03 ? 'none' : 'auto';
+  }
 
-    if (st === 'error') {
-      ctx.fillStyle = '#EF4444';
-      ctx.font = '14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Failed to load page ' + (idx + 1), W / 2, H / 2);
+  function initFlipBook() {
+    if (!window.St || !window.St.PageFlip) {
+      setTimeout(initFlipBook, 120);
       return;
     }
 
-    if (!img || !img.complete || img.naturalWidth === 0) {
-      ctx.fillStyle = '#0084FF';
-      ctx.font = '14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('Loading page ' + (idx + 1) + '...', W / 2, H / 2);
-      return;
-    }
+    pageFlip = new St.PageFlip(bookEl, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      size: 'stretch',
+      minWidth: 260,
+      maxWidth: 2400,
+      minHeight: 360,
+      maxHeight: 3000,
+      maxShadowOpacity: 0.65,
+      showCover: false,
+      mobileScrollSupport: false,
+      usePortrait: true,
+      drawShadow: true,
+      flippingTime: 620,
+      useMouseEvents: true,
+      swipeDistance: 25,
+      clickEventForward: false,
+      showPageCorners: true
+    });
 
-    const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight) * z;
-    const dw = img.naturalWidth * scale;
-    const dh = img.naturalHeight * scale;
-    const dx = (W - dw) / 2 + px;
-    const dy = (H - dh) / 2 + py;
-    ctx.drawImage(img, dx, dy, dw, dh);
-  }
+    pageFlip.loadFromHTML(document.querySelectorAll('.page'));
 
-  function render() {
-    ctx.clearRect(0, 0, W, H);
-    if (!dragging || zoom > 1.02) {
-      drawImageFit(current, zoom, panX, panY);
-      return;
-    }
-
-    const nextIdx = dragDir === 1 ? current + 1 : current - 1;
-    if (nextIdx >= 0 && nextIdx < pageUrls.length) {
-      drawImageFit(nextIdx, 1, 0, 0);
-    } else {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, W, H);
-    }
-
-    const foldX = Math.max(0, Math.min(W, curlX));
-    const progress = dragDir === 1 ? (W - foldX) / W : foldX / W;
-
-    ctx.save();
-    ctx.beginPath();
-    if (dragDir === 1) {
-      ctx.rect(0, 0, foldX, H);
-    } else {
-      ctx.rect(foldX, 0, W - foldX, H);
-    }
-    ctx.clip();
-    drawImageFit(current, 1, 0, 0);
-    ctx.restore();
-
-    const shadowW = Math.min(48, 12 + progress * 44);
-    const shGrad = dragDir === 1
-      ? ctx.createLinearGradient(foldX, 0, foldX + shadowW, 0)
-      : ctx.createLinearGradient(foldX - shadowW, 0, foldX, 0);
-    shGrad.addColorStop(0, dragDir === 1 ? 'rgba(0,0,0,0.65)' : 'rgba(0,0,0,0)');
-    shGrad.addColorStop(1, dragDir === 1 ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,0.65)');
-    ctx.fillStyle = shGrad;
-    ctx.fillRect(dragDir === 1 ? foldX : foldX - shadowW, 0, shadowW, H);
-
-    const flapW = Math.min(W * 0.45, (dragDir === 1 ? (W - foldX) : foldX) * 0.55);
-    const tilt = ((curlY - H / 2) / H) * 28;
-    ctx.save();
-    ctx.beginPath();
-    if (dragDir === 1) {
-      ctx.moveTo(foldX, 0);
-      ctx.lineTo(foldX - flapW, Math.max(0, tilt));
-      ctx.lineTo(foldX - flapW, Math.min(H, H + tilt));
-      ctx.lineTo(foldX, H);
-    } else {
-      ctx.moveTo(foldX, 0);
-      ctx.lineTo(foldX + flapW, Math.max(0, tilt));
-      ctx.lineTo(foldX + flapW, Math.min(H, H + tilt));
-      ctx.lineTo(foldX, H);
-    }
-    ctx.closePath();
-
-    const backGrad = dragDir === 1
-      ? ctx.createLinearGradient(foldX - flapW, 0, foldX, 0)
-      : ctx.createLinearGradient(foldX, 0, foldX + flapW, 0);
-    backGrad.addColorStop(0, '#1E293B');
-    backGrad.addColorStop(0.55, '#E2E8F0');
-    backGrad.addColorStop(0.88, '#94A3B8');
-    backGrad.addColorStop(1, '#0F172A');
-    ctx.fillStyle = backGrad;
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function animateCurlTo(targetX, onDone) {
-    const step = () => {
-      curlX += (targetX - curlX) * 0.28;
-      if (Math.abs(targetX - curlX) < 3) {
-        curlX = targetX;
-        dragging = false;
-        if (onDone) onDone();
-        render();
-        return;
-      }
-      render();
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
-  function notifyPage() {
-    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PAGE_CHANGE', index: current }));
+    pageFlip.on('flip', (e) => {
+      window.ReactNativeWebView.postMessage(
+        JSON.stringify({ type: 'PAGE_CHANGE', index: e.data })
+      );
+    });
   }
 
   window.setZoomLevel = function(delta) {
     zoom = Math.max(1, Math.min(3.5, zoom + delta));
-    if (zoom === 1) { panX = 0; panY = 0; }
-    render();
+    if (zoom <= 1.03) {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+    }
+    applyZoomTransform();
   };
 
-  window.jumpToPage = function(idx) {
-    current = Math.max(0, Math.min(pageUrls.length - 1, idx));
-    zoom = 1; panX = 0; panY = 0;
-    notifyPage();
-    render();
+  window.flipNextPage = function() {
+    if (pageFlip && zoom <= 1.03) pageFlip.flipNext('bottom');
   };
 
-  canvas.addEventListener('touchstart', (e) => {
+  window.flipPrevPage = function() {
+    if (pageFlip && zoom <= 1.03) pageFlip.flipPrev('bottom');
+  };
+
+  wrapEl.addEventListener('touchstart', (e) => {
     if (e.touches.length === 2) {
-      dragging = false;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchDist = Math.hypot(dx, dy);
-      startZoom = zoom;
+      pinchStartDist = Math.hypot(dx, dy);
+      pinchStartZoom = zoom;
       return;
     }
     const t = e.touches[0];
-    startX = t.clientX; startY = t.clientY;
-    startTime = Date.now();
-    moved = false;
+    tapStartX = t.clientX;
+    tapStartY = t.clientY;
+    panStartX = t.clientX - panX;
+    panStartY = t.clientY - panY;
+    tapStartTime = Date.now();
+    tapMoved = false;
+  }, { passive: true });
 
-    if (zoom <= 1.02) {
-      if (startX > W * 0.45 && current < pageUrls.length - 1) {
-        dragDir = 1; dragging = true; curlX = startX; curlY = startY;
-      } else if (startX <= W * 0.45 && current > 0) {
-        dragDir = -1; dragging = true; curlX = startX; curlY = startY;
-      }
-    }
-  });
-
-  canvas.addEventListener('touchmove', (e) => {
+  wrapEl.addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
-      zoom = Math.max(1, Math.min(3.5, startZoom * (dist / (pinchDist || 1))));
-      if (zoom === 1) { panX = 0; panY = 0; }
-      render();
+      zoom = Math.max(1, Math.min(3.5, pinchStartZoom * (dist / (pinchStartDist || 1))));
+      if (zoom <= 1.03) {
+        zoom = 1;
+        panX = 0;
+        panY = 0;
+      }
+      applyZoomTransform();
       return;
     }
+
     const t = e.touches[0];
-    const dx = t.clientX - startX;
-    const dy = t.clientY - startY;
-    if (Math.hypot(dx, dy) > 8) moved = true;
-
-    if (zoom > 1.02) {
-      panX += t.clientX - startX;
-      panY += t.clientY - startY;
-      startX = t.clientX; startY = t.clientY;
-      render();
-      return;
+    if (Math.hypot(t.clientX - tapStartX, t.clientY - tapStartY) > 8) {
+      tapMoved = true;
     }
 
-    if (dragging) {
-      curlX = t.clientX;
-      curlY = t.clientY;
-      render();
+    if (zoom > 1.03) {
+      panX = t.clientX - panStartX;
+      panY = t.clientY - panStartY;
+      applyZoomTransform();
     }
-  });
+  }, { passive: true });
 
-  canvas.addEventListener('touchend', () => {
-    const dt = Date.now() - startTime;
-    if (!moved && dt < 260) {
-      dragging = false;
+  wrapEl.addEventListener('touchend', () => {
+    const dt = Date.now() - tapStartTime;
+    const W = window.innerWidth;
+    if (!tapMoved && dt < 240) {
       const now = Date.now();
-      if (now - lastTap < 280) {
-        zoom = zoom > 1.2 ? 1 : 2.2;
-        panX = 0; panY = 0;
-        render();
-      } else {
+      if (now - lastTapTime < 280) {
+        // Double tap toggles 2x zoom
+        zoom = zoom > 1.2 ? 1 : 2.1;
+        panX = 0;
+        panY = 0;
+        applyZoomTransform();
+      } else if (tapStartX > W * 0.22 && tapStartX < W * 0.78) {
+        // Center tap hides/shows reader HUD without interfering with corner flips
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'TOGGLE_UI' }));
       }
-      lastTap = now;
-      render();
-      return;
-    }
-
-    if (dragging) {
-      if (dragDir === 1 && curlX < W * 0.65) {
-        animateCurlTo(0, () => { current = Math.min(pageUrls.length - 1, current + 1); notifyPage(); });
-      } else if (dragDir === -1 && curlX > W * 0.35) {
-        animateCurlTo(W, () => { current = Math.max(0, current - 1); notifyPage(); });
-      } else {
-        animateCurlTo(dragDir === 1 ? W : 0);
-      }
+      lastTapTime = now;
     }
   });
 
-  resize();
+  window.addEventListener('load', initFlipBook);
 </script>
 </body>
 </html>
@@ -305,15 +317,21 @@ export default function PageCurlReader({
   }, [item?.id]);
 
   if (!item) return null;
-  const pages = item.pages && item.pages.length > 0 ? item.pages : [item.pageUrl || item.coverUrl];
-  const isOwner = item.authorId === currentUser.firebaseUid || item.authorName === currentUser.username;
+  const pages =
+    item.pages && item.pages.length > 0
+      ? item.pages
+      : [item.pageUrl || item.coverUrl];
+  const isOwner =
+    item.authorId === currentUser.firebaseUid ||
+    item.authorName === currentUser.username;
 
   const saveCurrentPage = async () => {
     const url = pages[pageIdx];
     if (!url) return;
     setSaving(true);
     try {
-      const fileUri = FileSystem.documentDirectory + `page_${pageIdx + 1}_${Date.now()}.jpg`;
+      const fileUri =
+        FileSystem.documentDirectory + `page_${pageIdx + 1}_${Date.now()}.jpg`;
       const { uri } = await FileSystem.downloadAsync(url, fileUri);
       const { status } = await MediaLibrary.requestPermissionsAsync();
       if (status === "granted") {
@@ -333,9 +351,10 @@ export default function PageCurlReader({
           key={item.id}
           ref={webRef}
           originWhitelist={["*"]}
-          source={{ html: buildReaderHtml(pages) }}
+          source={{ html: buildStPageFlipHtml(pages) }}
           javaScriptEnabled
           domStorageEnabled
+          allowFileAccess
           mixedContentMode="always"
           onMessage={(e) => {
             try {
@@ -347,7 +366,7 @@ export default function PageCurlReader({
           style={{ flex: 1, backgroundColor: "#000000" }}
         />
 
-        {/* Thin Top Bar (Tap screen to hide/show) */}
+        {/* Thin Top HUD (Single-tap center screen to hide/show) */}
         {uiVisible && (
           <View style={styles.topWrapper}>
             <View style={styles.topBar}>
@@ -355,8 +374,12 @@ export default function PageCurlReader({
                 <X color="#FFFFFF" size={20} />
               </TouchableOpacity>
               <View style={{ flex: 1, marginHorizontal: 6 }}>
-                <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-                <Text style={styles.sub} numberOfLines={1}>{item.subject} • {item.chapter}</Text>
+                <Text style={styles.title} numberOfLines={1}>
+                  {item.title}
+                </Text>
+                <Text style={styles.sub} numberOfLines={1}>
+                  {item.subject} • {item.chapter}
+                </Text>
               </View>
               <TouchableOpacity onPress={onToggleBookmark} style={styles.iconBtn}>
                 <Bookmark
@@ -365,17 +388,23 @@ export default function PageCurlReader({
                   size={19}
                 />
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => onShare(item)} style={styles.iconBtn}>
+              <TouchableOpacity
+                onPress={() => onShare(item)}
+                style={styles.iconBtn}
+              >
                 <Share2 color="#FFFFFF" size={19} />
               </TouchableOpacity>
               {isOwner && (
-                <TouchableOpacity onPress={() => setConfirmDel(true)} style={styles.iconBtn}>
+                <TouchableOpacity
+                  onPress={() => setConfirmDel(true)}
+                  style={styles.iconBtn}
+                >
                   <Trash2 color="#EF4444" size={19} />
                 </TouchableOpacity>
               )}
             </View>
 
-            {/* Quick Chapter Switcher if book has multiple chapters */}
+            {/* Chapter Switcher Strip */}
             {chapters.length > 1 && (
               <ScrollView
                 horizontal
@@ -386,10 +415,18 @@ export default function PageCurlReader({
                 {chapters.map((ch) => (
                   <TouchableOpacity
                     key={ch.id}
-                    style={[styles.chPill, ch.id === item.id && styles.chPillActive]}
+                    style={[
+                      styles.chPill,
+                      ch.id === item.id && styles.chPillActive,
+                    ]}
                     onPress={() => onSelectChapter && onSelectChapter(ch)}
                   >
-                    <Text style={[styles.chPillText, ch.id === item.id && { color: "#FFFFFF" }]}>
+                    <Text
+                      style={[
+                        styles.chPillText,
+                        ch.id === item.id && { color: "#FFFFFF" },
+                      ]}
+                    >
                       {ch.chapter}
                     </Text>
                   </TouchableOpacity>
@@ -405,35 +442,65 @@ export default function PageCurlReader({
           </View>
         ) : null}
 
-        {/* Bottom Controls */}
+        {/* Bottom Controls (Zoom + Flip Buttons + Page Counter + Save Page) */}
         {uiVisible && (
           <View style={styles.bottomBar}>
             <View style={styles.zoomGroup}>
               <TouchableOpacity
                 style={styles.smallBtn}
-                onPress={() => webRef.current?.injectJavaScript("window.setZoomLevel(-0.5); true;")}
+                onPress={() =>
+                  webRef.current?.injectJavaScript(
+                    "window.setZoomLevel(-0.5); true;"
+                  )
+                }
               >
-                <ZoomOut color="#FFFFFF" size={17} />
+                <ZoomOut color="#FFFFFF" size={16} />
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.smallBtn}
-                onPress={() => webRef.current?.injectJavaScript("window.setZoomLevel(0.5); true;")}
+                onPress={() =>
+                  webRef.current?.injectJavaScript(
+                    "window.setZoomLevel(0.5); true;"
+                  )
+                }
               >
-                <ZoomIn color="#FFFFFF" size={17} />
+                <ZoomIn color="#FFFFFF" size={16} />
               </TouchableOpacity>
             </View>
 
-            <Text style={styles.pageCounter}>
-              Page {pageIdx + 1} / {pages.length}
-            </Text>
+            <View style={styles.navGroup}>
+              <TouchableOpacity
+                style={styles.smallBtn}
+                onPress={() =>
+                  webRef.current?.injectJavaScript("window.flipPrevPage(); true;")
+                }
+              >
+                <ChevronLeft color="#FFFFFF" size={16} />
+              </TouchableOpacity>
+              <Text style={styles.pageCounter}>
+                {pageIdx + 1} / {pages.length}
+              </Text>
+              <TouchableOpacity
+                style={styles.smallBtn}
+                onPress={() =>
+                  webRef.current?.injectJavaScript("window.flipNextPage(); true;")
+                }
+              >
+                <ChevronRight color="#FFFFFF" size={16} />
+              </TouchableOpacity>
+            </View>
 
-            <TouchableOpacity style={styles.savePageBtn} onPress={saveCurrentPage} disabled={saving}>
+            <TouchableOpacity
+              style={styles.savePageBtn}
+              onPress={saveCurrentPage}
+              disabled={saving}
+            >
               {saving ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
                 <>
                   <Download color="#FFFFFF" size={14} />
-                  <Text style={styles.savePageText}>Save Page</Text>
+                  <Text style={styles.savePageText}>Save</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -495,7 +562,7 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     paddingVertical: 10,
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingBottom: 20,
     backgroundColor: "rgba(11,17,26,0.94)",
     borderTopWidth: 1,
@@ -504,7 +571,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  zoomGroup: { flexDirection: "row", gap: 8 },
+  zoomGroup: { flexDirection: "row", gap: 6 },
+  navGroup: { flexDirection: "row", alignItems: "center", gap: 8 },
   smallBtn: {
     backgroundColor: "#000000",
     borderWidth: 1,
@@ -512,7 +580,13 @@ const styles = StyleSheet.create({
     padding: 7,
     borderRadius: 8,
   },
-  pageCounter: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  pageCounter: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "700",
+    minWidth: 44,
+    textAlign: "center",
+  },
   savePageBtn: {
     flexDirection: "row",
     alignItems: "center",
