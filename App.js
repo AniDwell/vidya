@@ -1,12 +1,12 @@
-import React, { useState, useEffect } from "react";
-import { View, ActivityIndicator } from "react-native";
+import React, { useState, useEffect, useRef } from "react";
+import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { NavigationContainer } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { Home, BookOpen, User } from "lucide-react-native";
-import { onAuthStateChanged } from "firebase/auth";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { Home, BookOpen, User, Ban } from "lucide-react-native";
+import { onAuthStateChanged, signOut } from "firebase/auth";
+import { doc, onSnapshot, updateDoc } from "firebase/firestore";
 import * as Notifications from "expo-notifications";
 
 import { auth, db } from "./src/config/firebase";
@@ -19,6 +19,7 @@ import HomeScreen from "./src/screens/HomeScreen";
 import ChatRoomScreen from "./src/screens/ChatRoomScreen";
 import SyllabusScreen from "./src/screens/SyllabusScreen";
 import ProfileScreen from "./src/screens/ProfileScreen";
+import AdminScreen from "./src/screens/AdminScreen";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -100,24 +101,55 @@ function MainTabs({ currentUser, onLogout }) {
 function AppContent() {
   const [currentUser, setCurrentUser] = useState(null);
   const [booting, setBooting] = useState(true);
+  const wasBannedRef = useRef(false);
   const RootWrapper = useLiveComponent("App.js", "default", React.Fragment);
 
+  // Real-time user listener: syncs Blue Tick, permissions, and INSTANT BAN
   useEffect(() => {
     Notifications.requestPermissionsAsync().catch(() => {});
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
-        const snap = await getDoc(doc(db, "users", fbUser.uid));
-        if (snap.exists()) setCurrentUser(snap.data());
-      } else {
-        setCurrentUser(null);
+    let unsubUserDoc = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubUserDoc) {
+        unsubUserDoc();
+        unsubUserDoc = null;
       }
-      setBooting(false);
+
+      if (fbUser) {
+        unsubUserDoc = onSnapshot(doc(db, "users", fbUser.uid), (snap) => {
+          if (snap.exists()) {
+            const data = snap.data();
+            if (data.banned && !wasBannedRef.current) {
+              wasBannedRef.current = true;
+              Notifications.scheduleNotificationAsync({
+                content: {
+                  title: "Account Blocked",
+                  body: "You have been blocked by EduChat Administration.",
+                },
+                trigger: null,
+              });
+            } else if (!data.banned) {
+              wasBannedRef.current = false;
+            }
+            setCurrentUser(data);
+          }
+          setBooting(false);
+        });
+      } else {
+        wasBannedRef.current = false;
+        setCurrentUser(null);
+        setBooting(false);
+      }
     });
-    return unsub;
+
+    return () => {
+      unsubAuth();
+      if (unsubUserDoc) unsubUserDoc();
+    };
   }, []);
 
   useEffect(() => {
-    if (!currentUser?.firebaseUid) return;
+    if (!currentUser?.firebaseUid || currentUser?.banned) return;
     const ping = () => {
       updateDoc(doc(db, "users", currentUser.firebaseUid), {
         lastActive: Date.now(),
@@ -126,18 +158,11 @@ function AppContent() {
     ping();
     const timer = setInterval(ping, 60000);
     return () => clearInterval(timer);
-  }, [currentUser?.firebaseUid]);
+  }, [currentUser?.firebaseUid, currentUser?.banned]);
 
   if (booting) {
     return (
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: "#000000",
-          justifyContent: "center",
-          alignItems: "center",
-        }}
-      >
+      <View style={styles.centerBlack}>
         <ActivityIndicator size="large" color="#0084FF" />
       </View>
     );
@@ -153,6 +178,28 @@ function AppContent() {
           <LoginScreen onLoginSuccess={setCurrentUser} />
         </LivePageWrapper>
       </RootWrapper>
+    );
+  }
+
+  // Instant Black Blocked Screen if Banned by Head Admin
+  if (currentUser.banned) {
+    return (
+      <View style={styles.centerBlack}>
+        <Ban color="#EF4444" size={64} />
+        <Text style={styles.blockedTitle}>You are blocked</Text>
+        <Text style={styles.blockedSub}>
+          Your EduChat account ({currentUser.customUid}) has been suspended by an administrator.
+        </Text>
+        <TouchableOpacity
+          style={styles.blockedSignOut}
+          onPress={async () => {
+            await signOut(auth);
+            setCurrentUser(null);
+          }}
+        >
+          <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Sign Out</Text>
+        </TouchableOpacity>
+      </View>
     );
   }
 
@@ -180,6 +227,11 @@ function AppContent() {
                 </LivePageWrapper>
               )}
             </Stack.Screen>
+            <Stack.Screen name="AdminPanel">
+              {(props) => (
+                <AdminScreen {...props} currentUser={currentUser} />
+              )}
+            </Stack.Screen>
           </Stack.Navigator>
         </NavigationContainer>
       </GestureHandlerRootView>
@@ -194,3 +246,34 @@ export default function App() {
     </LiveIdeProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  centerBlack: {
+    flex: 1,
+    backgroundColor: "#000000",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 28,
+  },
+  blockedTitle: {
+    color: "#FFFFFF",
+    fontSize: 24,
+    fontWeight: "800",
+    marginTop: 18,
+  },
+  blockedSub: {
+    color: "#94A3B8",
+    fontSize: 14,
+    textAlign: "center",
+    marginTop: 8,
+    marginBottom: 24,
+  },
+  blockedSignOut: {
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 12,
+  },
+});
