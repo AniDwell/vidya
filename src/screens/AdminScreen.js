@@ -33,13 +33,13 @@ import {
 import { db } from "../config/firebase";
 import { ConfirmModal } from "../components/BottomSheetModal";
 
-export default function AdminScreen({ navigation, currentUser }) {
+export default function AdminScreen({ navigation }) {
   const [users, setUsers] = useState([]);
   const [books, setBooks] = useState([]);
   const [communities, setCommunities] = useState([]);
 
-  const [tab, setTab] = useState("USERS"); // "USERS" | "BOOKS" | "COMMUNITIES"
-  const [userFilter, setUserFilter] = useState("ALL"); // "ALL" | "ONLINE" | "DAILY" | "VERIFIED" | "BANNED"
+  const [tab, setTab] = useState("USERS");
+  const [userFilter, setUserFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(null);
 
@@ -77,21 +77,31 @@ export default function AdminScreen({ navigation, currentUser }) {
 
   const filteredUsers = useMemo(() => {
     return users.filter((u) => {
-      if (userFilter === "ONLINE" && !(u.lastActive && now - u.lastActive < 120000))
+      if (
+        userFilter === "ONLINE" &&
+        !(u.lastActive && now - u.lastActive < 120000)
+      )
         return false;
-      if (userFilter === "DAILY" && !(u.lastActive && now - u.lastActive < 86400000))
+      if (
+        userFilter === "DAILY" &&
+        !(u.lastActive && now - u.lastActive < 86400000)
+      )
         return false;
       if (userFilter === "VERIFIED" && !u.isVerified) return false;
       if (userFilter === "BANNED" && !u.banned) return false;
 
-      const hay = `${u.username || ""} ${u.customUid || ""} ${u.email || ""}`.toLowerCase();
+      const hay = `${u.username || ""} ${u.customUid || ""} ${
+        u.email || ""
+      }`.toLowerCase();
       return hay.includes(search.toLowerCase());
     });
   }, [users, userFilter, search]);
 
   const filteredBooks = useMemo(() => {
     return books.filter((b) =>
-      `${b.title || ""} ${b.subject || ""} ${b.chapter || ""} ${b.authorName || ""}`
+      `${b.title || ""} ${b.subject || ""} ${b.chapter || ""} ${
+        b.authorName || ""
+      }`
         .toLowerCase()
         .includes(search.toLowerCase())
     );
@@ -106,7 +116,6 @@ export default function AdminScreen({ navigation, currentUser }) {
 
   return (
     <View style={styles.container}>
-      {/* Curved Electric Blue Admin Hero Header */}
       <View style={styles.heroHeader}>
         <View style={styles.topNav}>
           <TouchableOpacity
@@ -122,7 +131,6 @@ export default function AdminScreen({ navigation, currentUser }) {
           <ShieldAlert color="#FFFFFF" size={22} />
         </View>
 
-        {/* Live Stats Row */}
         <View style={styles.statsRow}>
           <View style={styles.statCard}>
             <Activity color="#22C55E" size={16} />
@@ -146,7 +154,6 @@ export default function AdminScreen({ navigation, currentUser }) {
           </View>
         </View>
 
-        {/* Search All Users / Books */}
         <View style={styles.searchBar}>
           <Search color="rgba(255,255,255,0.8)" size={16} />
           <TextInput
@@ -163,7 +170,6 @@ export default function AdminScreen({ navigation, currentUser }) {
         </View>
       </View>
 
-      {/* Main Section Switcher */}
       <View style={styles.mainTabs}>
         {[
           { key: "USERS", label: `Users (${users.length})` },
@@ -187,7 +193,6 @@ export default function AdminScreen({ navigation, currentUser }) {
         ))}
       </View>
 
-      {/* USERS TAB */}
       {tab === "USERS" && (
         <View style={{ flex: 1 }}>
           <ScrollView
@@ -217,7 +222,9 @@ export default function AdminScreen({ navigation, currentUser }) {
             ))}
           </ScrollView>
 
-          <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
+          <ScrollView
+            contentContainerStyle={{ padding: 14, paddingBottom: 40 }}
+          >
             {filteredUsers.map((u) => {
               const isOnline = u.lastActive && now - u.lastActive < 120000;
               return (
@@ -264,7 +271,6 @@ export default function AdminScreen({ navigation, currentUser }) {
                     </View>
                   </View>
 
-                  {/* Permission & Ban Controls */}
                   <View style={styles.permRow}>
                     <TouchableOpacity
                       style={[
@@ -312,7 +318,9 @@ export default function AdminScreen({ navigation, currentUser }) {
                       <TouchableOpacity
                         style={[
                           styles.permChip,
-                          u.banned ? styles.permChipRed : styles.permChipDangerOutline,
+                          u.banned
+                            ? styles.permChipRed
+                            : styles.permChipDangerOutline,
                         ]}
                         onPress={() => toggleUserField(u, "banned")}
                       >
@@ -338,7 +346,6 @@ export default function AdminScreen({ navigation, currentUser }) {
         </View>
       )}
 
-      {/* BOOKS TAB (Head Admin can delete any book/chapter) */}
       {tab === "BOOKS" && (
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
           {filteredBooks.map((b) => (
@@ -375,7 +382,6 @@ export default function AdminScreen({ navigation, currentUser }) {
         </ScrollView>
       )}
 
-      {/* COMMUNITIES & GROUPS TAB */}
       {tab === "COMMUNITIES" && (
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
           {communities.map((c) => (
