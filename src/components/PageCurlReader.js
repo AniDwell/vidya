@@ -1,6 +1,6 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, StyleSheet, ActivityIndicator
+  View, Text, Modal, TouchableOpacity, StyleSheet, ActivityIndicator, ScrollView
 } from "react-native";
 import { WebView } from "react-native-webview";
 import * as FileSystem from "expo-file-system";
@@ -37,11 +37,18 @@ const buildReaderHtml = (pages) => `
   }
   window.addEventListener('resize', resize);
 
-  const images = pageUrls.map((u) => {
+  const imgStatus = pageUrls.map(() => 'loading');
+  const images = pageUrls.map((u, idx) => {
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      imgStatus[idx] = 'loaded';
+      render();
+    };
+    img.onerror = () => {
+      imgStatus[idx] = 'error';
+      render();
+    };
     img.src = u;
-    img.onload = () => render();
     return img;
   });
 
@@ -49,60 +56,62 @@ const buildReaderHtml = (pages) => `
   let zoom = 1;
   let panX = 0, panY = 0;
 
-  // Curl state
   let dragging = false;
-  let dragDir = 0; // 1 = next, -1 = prev
+  let dragDir = 0;
   let curlX = W, curlY = H * 0.5;
   let startX = 0, startY = 0, startTime = 0;
   let moved = false;
 
-  // Pinch state
   let pinchDist = 0, startZoom = 1, lastTap = 0;
 
-  function drawImageFit(img, z = 1, px = 0, py = 0) {
-    if (!img || !img.complete || img.naturalWidth === 0) {
-      ctx.fillStyle = '#0B111A';
-      ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = '#64748B';
+  function drawImageFit(idx, z = 1, px = 0, py = 0) {
+    const img = images[idx];
+    const st = imgStatus[idx];
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, W, H);
+
+    if (st === 'error') {
+      ctx.fillStyle = '#EF4444';
       ctx.font = '14px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Loading page...', W / 2, H / 2);
+      ctx.fillText('Failed to load page ' + (idx + 1), W / 2, H / 2);
       return;
     }
+
+    if (!img || !img.complete || img.naturalWidth === 0) {
+      ctx.fillStyle = '#0084FF';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Loading page ' + (idx + 1) + '...', W / 2, H / 2);
+      return;
+    }
+
     const scale = Math.min(W / img.naturalWidth, H / img.naturalHeight) * z;
     const dw = img.naturalWidth * scale;
     const dh = img.naturalHeight * scale;
     const dx = (W - dw) / 2 + px;
     const dy = (H - dh) / 2 + py;
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, W, H);
     ctx.drawImage(img, dx, dy, dw, dh);
   }
 
   function render() {
     ctx.clearRect(0, 0, W, H);
     if (!dragging || zoom > 1.02) {
-      drawImageFit(images[current], zoom, panX, panY);
+      drawImageFit(current, zoom, panX, panY);
       return;
     }
 
     const nextIdx = dragDir === 1 ? current + 1 : current - 1;
-    const underImg = images[nextIdx];
-    const topImg = images[current];
-
-    // Draw underneath page
-    if (underImg) {
-      drawImageFit(underImg, 1, 0, 0);
+    if (nextIdx >= 0 && nextIdx < pageUrls.length) {
+      drawImageFit(nextIdx, 1, 0, 0);
     } else {
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, W, H);
     }
 
-    // Calculate fold line (realistic corner/edge peel)
     const foldX = Math.max(0, Math.min(W, curlX));
     const progress = dragDir === 1 ? (W - foldX) / W : foldX / W;
 
-    // Draw remaining flat portion of current page
     ctx.save();
     ctx.beginPath();
     if (dragDir === 1) {
@@ -111,10 +120,9 @@ const buildReaderHtml = (pages) => `
       ctx.rect(foldX, 0, W - foldX, H);
     }
     ctx.clip();
-    drawImageFit(topImg, 1, 0, 0);
+    drawImageFit(current, 1, 0, 0);
     ctx.restore();
 
-    // Cast shadow onto underneath page
     const shadowW = Math.min(48, 12 + progress * 44);
     const shGrad = dragDir === 1
       ? ctx.createLinearGradient(foldX, 0, foldX + shadowW, 0)
@@ -124,7 +132,6 @@ const buildReaderHtml = (pages) => `
     ctx.fillStyle = shGrad;
     ctx.fillRect(dragDir === 1 ? foldX : foldX - shadowW, 0, shadowW, H);
 
-    // Draw curled backside flap with subtle paper sheen & bend
     const flapW = Math.min(W * 0.45, (dragDir === 1 ? (W - foldX) : foldX) * 0.55);
     const tilt = ((curlY - H / 2) / H) * 28;
     ctx.save();
@@ -142,7 +149,6 @@ const buildReaderHtml = (pages) => `
     }
     ctx.closePath();
 
-    // Backside paper gradient
     const backGrad = dragDir === 1
       ? ctx.createLinearGradient(foldX - flapW, 0, foldX, 0)
       : ctx.createLinearGradient(foldX, 0, foldX + flapW, 0);
@@ -178,6 +184,13 @@ const buildReaderHtml = (pages) => `
   window.setZoomLevel = function(delta) {
     zoom = Math.max(1, Math.min(3.5, zoom + delta));
     if (zoom === 1) { panX = 0; panY = 0; }
+    render();
+  };
+
+  window.jumpToPage = function(idx) {
+    current = Math.max(0, Math.min(pageUrls.length - 1, idx));
+    zoom = 1; panX = 0; panY = 0;
+    notifyPage();
     render();
   };
 
@@ -240,12 +253,10 @@ const buildReaderHtml = (pages) => `
       dragging = false;
       const now = Date.now();
       if (now - lastTap < 280) {
-        // Double tap toggles 2x zoom
         zoom = zoom > 1.2 ? 1 : 2.2;
         panX = 0; panY = 0;
         render();
       } else {
-        // Single tap toggles UI visibility
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'TOGGLE_UI' }));
       }
       lastTap = now;
@@ -273,6 +284,8 @@ const buildReaderHtml = (pages) => `
 export default function PageCurlReader({
   visible,
   item,
+  chapters = [],
+  onSelectChapter,
   currentUser,
   isBookmarked,
   onToggleBookmark,
@@ -286,6 +299,10 @@ export default function PageCurlReader({
   const [savedToast, setSavedToast] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const webRef = useRef(null);
+
+  useEffect(() => {
+    setPageIdx(0);
+  }, [item?.id]);
 
   if (!item) return null;
   const pages = item.pages && item.pages.length > 0 ? item.pages : [item.pageUrl || item.coverUrl];
@@ -313,10 +330,13 @@ export default function PageCurlReader({
     <Modal visible={visible} animationType="fade" onRequestClose={onClose}>
       <View style={styles.container}>
         <WebView
+          key={item.id}
           ref={webRef}
           originWhitelist={["*"]}
           source={{ html: buildReaderHtml(pages) }}
           javaScriptEnabled
+          domStorageEnabled
+          mixedContentMode="always"
           onMessage={(e) => {
             try {
               const msg = JSON.parse(e.nativeEvent.data);
@@ -327,42 +347,65 @@ export default function PageCurlReader({
           style={{ flex: 1, backgroundColor: "#000000" }}
         />
 
-        {/* Top Bar (Auto-hides on single tap) */}
+        {/* Thin Top Bar (Tap screen to hide/show) */}
         {uiVisible && (
-          <View style={styles.topBar}>
-            <TouchableOpacity onPress={onClose} style={styles.iconBtn}>
-              <X color="#FFFFFF" size={22} />
-            </TouchableOpacity>
-            <View style={{ flex: 1, marginHorizontal: 8 }}>
-              <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-              <Text style={styles.sub}>{item.subject} • {item.chapter}</Text>
-            </View>
-            <TouchableOpacity onPress={onToggleBookmark} style={styles.iconBtn}>
-              <Bookmark
-                color={isBookmarked ? "#0084FF" : "#FFFFFF"}
-                fill={isBookmarked ? "#0084FF" : "none"}
-                size={20}
-              />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={() => onShare(item)} style={styles.iconBtn}>
-              <Share2 color="#FFFFFF" size={20} />
-            </TouchableOpacity>
-            {isOwner && (
-              <TouchableOpacity onPress={() => setConfirmDel(true)} style={styles.iconBtn}>
-                <Trash2 color="#EF4444" size={20} />
+          <View style={styles.topWrapper}>
+            <View style={styles.topBar}>
+              <TouchableOpacity onPress={onClose} style={styles.iconBtn}>
+                <X color="#FFFFFF" size={20} />
               </TouchableOpacity>
+              <View style={{ flex: 1, marginHorizontal: 6 }}>
+                <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
+                <Text style={styles.sub} numberOfLines={1}>{item.subject} • {item.chapter}</Text>
+              </View>
+              <TouchableOpacity onPress={onToggleBookmark} style={styles.iconBtn}>
+                <Bookmark
+                  color={isBookmarked ? "#0084FF" : "#FFFFFF"}
+                  fill={isBookmarked ? "#0084FF" : "none"}
+                  size={19}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => onShare(item)} style={styles.iconBtn}>
+                <Share2 color="#FFFFFF" size={19} />
+              </TouchableOpacity>
+              {isOwner && (
+                <TouchableOpacity onPress={() => setConfirmDel(true)} style={styles.iconBtn}>
+                  <Trash2 color="#EF4444" size={19} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Quick Chapter Switcher if book has multiple chapters */}
+            {chapters.length > 1 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.chapterStrip}
+                contentContainerStyle={{ paddingHorizontal: 10, gap: 6 }}
+              >
+                {chapters.map((ch) => (
+                  <TouchableOpacity
+                    key={ch.id}
+                    style={[styles.chPill, ch.id === item.id && styles.chPillActive]}
+                    onPress={() => onSelectChapter && onSelectChapter(ch)}
+                  >
+                    <Text style={[styles.chPillText, ch.id === item.id && { color: "#FFFFFF" }]}>
+                      {ch.chapter}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             )}
           </View>
         )}
 
-        {/* Saved Toast */}
         {savedToast ? (
           <View style={styles.toast}>
             <Text style={styles.toastText}>{savedToast}</Text>
           </View>
         ) : null}
 
-        {/* Bottom Controls (Zoom + Page Counter + Save Separate Page) */}
+        {/* Bottom Controls */}
         {uiVisible && (
           <View style={styles.bottomBar}>
             <View style={styles.zoomGroup}>
@@ -370,13 +413,13 @@ export default function PageCurlReader({
                 style={styles.smallBtn}
                 onPress={() => webRef.current?.injectJavaScript("window.setZoomLevel(-0.5); true;")}
               >
-                <ZoomOut color="#FFFFFF" size={18} />
+                <ZoomOut color="#FFFFFF" size={17} />
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.smallBtn}
                 onPress={() => webRef.current?.injectJavaScript("window.setZoomLevel(0.5); true;")}
               >
-                <ZoomIn color="#FFFFFF" size={18} />
+                <ZoomIn color="#FFFFFF" size={17} />
               </TouchableOpacity>
             </View>
 
@@ -389,7 +432,7 @@ export default function PageCurlReader({
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
                 <>
-                  <Download color="#FFFFFF" size={15} />
+                  <Download color="#FFFFFF" size={14} />
                   <Text style={styles.savePageText}>Save Page</Text>
                 </>
               )}
@@ -399,8 +442,8 @@ export default function PageCurlReader({
 
         <ConfirmModal
           visible={confirmDel}
-          title="Delete Syllabus"
-          message={`Permanently delete "${item.title}" from the public library?`}
+          title="Delete Chapter"
+          message={`Permanently delete "${item.chapter}" of "${item.title}"?`}
           confirmText="Delete"
           danger
           onConfirm={() => {
@@ -416,32 +459,45 @@ export default function PageCurlReader({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
-  topBar: {
+  topWrapper: {
     position: "absolute",
     top: 0,
     left: 0,
     right: 0,
-    paddingTop: 44,
-    paddingBottom: 12,
-    paddingHorizontal: 12,
-    backgroundColor: "rgba(11,17,26,0.92)",
+    backgroundColor: "rgba(11,17,26,0.94)",
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
+  },
+  topBar: {
+    paddingTop: 36,
+    paddingBottom: 8,
+    paddingHorizontal: 10,
     flexDirection: "row",
     alignItems: "center",
   },
-  iconBtn: { padding: 8 },
-  title: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
+  iconBtn: { padding: 7 },
+  title: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   sub: { color: "#0084FF", fontSize: 11, fontWeight: "600" },
+  chapterStrip: { paddingBottom: 8 },
+  chPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  chPillActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  chPillText: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
   bottomBar: {
     position: "absolute",
     bottom: 0,
     left: 0,
     right: 0,
-    paddingVertical: 12,
+    paddingVertical: 10,
     paddingHorizontal: 14,
-    paddingBottom: 24,
-    backgroundColor: "rgba(11,17,26,0.92)",
+    paddingBottom: 20,
+    backgroundColor: "rgba(11,17,26,0.94)",
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
     flexDirection: "row",
@@ -453,23 +509,23 @@ const styles = StyleSheet.create({
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
-    padding: 8,
+    padding: 7,
     borderRadius: 8,
   },
   pageCounter: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   savePageBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 5,
     backgroundColor: "#0084FF",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 8,
   },
   savePageText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   toast: {
     position: "absolute",
-    bottom: 90,
+    bottom: 84,
     alignSelf: "center",
     backgroundColor: "#0B111A",
     borderWidth: 1,
