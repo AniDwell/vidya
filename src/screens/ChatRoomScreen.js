@@ -69,6 +69,7 @@ import MediaEditorModal, {
 } from "../components/MediaEditorModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
+const ACCENT_BLUE = "#0084FF";
 const QUICK_REACT_BAR = ["❤️", "😂", "🔥", "👍", "😮"];
 const DEFAULT_REACT_STORAGE_KEY = "@educhat_default_doubletap_emoji";
 
@@ -119,14 +120,17 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const lastTapMap = useRef({});
 
+  // Scroll state refs to prevent FlatList jump-to-top bug
   const flatListRef = useRef(null);
-  const [isAtBottom, setIsAtBottom] = useState(true);
+  const isAtBottomRef = useRef(true);
+  const forceScrollBottomRef = useRef(true);
+  const [showJumpDown, setShowJumpDown] = useState(false);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const prevMsgCount = useRef(0);
 
+  // Rotating + <-> x Icon & Slide-Up Attachment Drawer
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  const attachRotate = useRef(new Animated.Value(0)).current;
-  const attachSlide = useRef(new Animated.Value(0)).current;
+  const attachAnim = useRef(new Animated.Value(0)).current;
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -153,7 +157,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
   const [pfpModal, setPfpModal] = useState({ visible: false, url: "", name: "" });
 
-  const themeColor = chatMeta?.themeColor || "#0084FF";
+  // Sync + / x rotation cleanly whenever attachMenuOpen changes
+  useEffect(() => {
+    Animated.timing(attachAnim, {
+      toValue: attachMenuOpen ? 1 : 0,
+      duration: 180,
+      useNativeDriver: true,
+    }).start();
+  }, [attachMenuOpen]);
+
+  const attachSpin = attachAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "45deg"],
+  });
+
+  const attachTranslateY = attachAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [18, 0],
+  });
 
   const ownerId = chatMeta?.adminId || adminId;
   const isGroupOwner = ownerId === currentUser.firebaseUid;
@@ -271,11 +292,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
       if (list.length > prevMsgCount.current) {
         const last = list[list.length - 1];
-        if (last?.senderId === currentUser.firebaseUid || isAtBottom) {
-          setTimeout(
-            () => flatListRef.current?.scrollToEnd({ animated: true }),
-            60
-          );
+        if (last?.senderId === currentUser.firebaseUid || isAtBottomRef.current) {
+          forceScrollBottomRef.current = true;
           setHasNewBelow(false);
         } else {
           setHasNewBelow(true);
@@ -283,7 +301,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       }
       prevMsgCount.current = list.length;
     });
-  }, [chatId, isAtBottom, currentUser.firebaseUid]);
+  }, [chatId, currentUser.firebaseUid]);
 
   useEffect(() => {
     if (!commentMsg) return;
@@ -318,50 +336,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   }, []);
 
-  const toggleAttachMenu = () => {
-    const next = !attachMenuOpen;
-    setAttachMenuOpen(next);
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    Animated.parallel([
-      Animated.timing(attachRotate, {
-        toValue: next ? 1 : 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-      Animated.timing(attachSlide, {
-        toValue: next ? 1 : 0,
-        duration: 200,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const closeAttachMenu = () => {
-    setAttachMenuOpen(false);
-    Animated.parallel([
-      Animated.timing(attachRotate, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-      Animated.timing(attachSlide, {
-        toValue: 0,
-        duration: 160,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const attachSpin = attachRotate.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0deg", "45deg"],
-  });
-
-  const attachTranslateY = attachSlide.interpolate({
-    inputRange: [0, 1],
-    outputRange: [20, 0],
-  });
-
   const handleTyping = (val) => {
     setText(val);
     updateDoc(doc(db, "chats", chatId), {
@@ -387,6 +361,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), updates).catch(() => {});
   };
 
+  // Synchronous 0ms Optimistic Send for BOTH Text & Images
   const sendWithOptimisticStatus = async ({
     localPreviewPayload,
     uploadFn,
@@ -401,29 +376,27 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }
       : null;
 
+    const tempMsg = {
+      id: clientId,
+      clientId,
+      senderId: currentUser.firebaseUid,
+      senderName: currentUser.username,
+      senderPhoto: currentUser.photoUrl,
+      replyTo: currentReply,
+      reactions: {},
+      viewLimit: 0,
+      viewedBy: {},
+      commentCount: 0,
+      pinned: false,
+      createdAt: Date.now(),
+      status: "sending",
+      ...localPreviewPayload,
+    };
+
+    forceScrollBottomRef.current = true;
+    setPendingMessages((prev) => [...prev, tempMsg]);
     setText("");
     setReplyTo(null);
-
-    if (uploadFn) {
-      const tempMsg = {
-        id: clientId,
-        clientId,
-        senderId: currentUser.firebaseUid,
-        senderName: currentUser.username,
-        senderPhoto: currentUser.photoUrl,
-        replyTo: currentReply,
-        reactions: {},
-        viewLimit: 0,
-        viewedBy: {},
-        commentCount: 0,
-        pinned: false,
-        createdAt: Date.now(),
-        status: "sending",
-        ...localPreviewPayload,
-      };
-      setPendingMessages((prev) => [...prev, tempMsg]);
-      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 50);
-    }
 
     try {
       const uploadedFields = uploadFn ? await uploadFn() : {};
@@ -746,7 +719,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       <ChatWallpaperSvg />
 
       {isMultiSelectMode ? (
-        <View style={[styles.selectHeader, { borderBottomColor: themeColor }]}>
+        <View style={styles.selectHeader}>
           <TouchableOpacity
             onPress={() => setSelectedIds([])}
             style={{ padding: 6 }}
@@ -780,7 +753,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     setSelectedIds([]);
                   }}
                 >
-                  <Pin color={themeColor} size={20} />
+                  <Pin color={ACCENT_BLUE} size={20} />
                 </TouchableOpacity>
               </>
             )}
@@ -792,7 +765,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 setForwardMessages(msgs);
               }}
             >
-              <Forward color={themeColor} size={21} />
+              <Forward color={ACCENT_BLUE} size={21} />
             </TouchableOpacity>
             <TouchableOpacity onPress={deleteSelectedMessages}>
               <Trash2 color="#EF4444" size={21} />
@@ -830,14 +803,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                   {title}
                 </Text>
                 {otherUserLive?.isVerified && (
-                  <BadgeCheck color="#0084FF" size={16} />
+                  <BadgeCheck color={ACCENT_BLUE} size={16} />
                 )}
               </View>
               <Text
                 style={[
                   styles.headerSub,
                   isOnlineNow && { color: "#22C55E" },
-                  activeTypers.length > 0 && { color: themeColor },
+                  activeTypers.length > 0 && { color: ACCENT_BLUE },
                 ]}
                 numberOfLines={1}
               >
@@ -867,7 +840,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </TouchableOpacity>
           ))}
           <TouchableOpacity
-            style={[styles.plusReactBtn, { backgroundColor: themeColor }]}
+            style={styles.plusReactBtn}
             onPress={() => setEmojiPickerMode("REACT")}
           >
             <Plus color="#FFFFFF" size={18} />
@@ -884,7 +857,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           {linkedSyllabusItems.map((item) => (
             <TouchableOpacity
               key={item.id}
-              style={[styles.syllabusPill, { borderColor: themeColor }]}
+              style={styles.syllabusPill}
               onPress={() =>
                 navigation.navigate("MainTabs", {
                   screen: "Syllabus",
@@ -892,7 +865,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 })
               }
             >
-              <BookOpen color={themeColor} size={14} />
+              <BookOpen color={ACCENT_BLUE} size={14} />
               <Text style={styles.syllabusPillText}>{item.title}</Text>
             </TouchableOpacity>
           ))}
@@ -901,7 +874,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
       {pinnedMessages.length > 0 && (
         <View style={styles.pinnedBar}>
-          <Pin color={themeColor} size={14} />
+          <Pin color={ACCENT_BLUE} size={14} />
           <Text style={styles.pinnedText} numberOfLines={1}>
             Pinned: {pinnedMessages[pinnedMessages.length - 1].text || "Media"}
           </Text>
@@ -913,13 +886,20 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         data={visibleMessages}
         keyExtractor={(item) => item.clientId || item.id}
         contentContainerStyle={{ padding: 14, paddingBottom: 24 }}
+        onContentSizeChange={() => {
+          if (forceScrollBottomRef.current || isAtBottomRef.current) {
+            flatListRef.current?.scrollToEnd({ animated: false });
+            forceScrollBottomRef.current = false;
+          }
+        }}
         onScroll={(e) => {
           const { layoutMeasurement, contentOffset, contentSize } =
             e.nativeEvent;
           const nearBottom =
             layoutMeasurement.height + contentOffset.y >=
-            contentSize.height - 80;
-          setIsAtBottom(nearBottom);
+            contentSize.height - 90;
+          isAtBottomRef.current = nearBottom;
+          setShowJumpDown(!nearBottom);
           if (nearBottom) setHasNewBelow(false);
         }}
         scrollEventThrottle={100}
@@ -951,7 +931,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               friction={1.6}
               renderLeftActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Reply color={themeColor} size={20} />
+                  <Reply color={ACCENT_BLUE} size={20} />
                 </View>
               )}
               onSwipeableLeftOpen={() => {
@@ -960,7 +940,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
               renderRightActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Forward color={themeColor} size={20} />
+                  <Forward color={ACCENT_BLUE} size={20} />
                 </View>
               )}
               onSwipeableRightOpen={() => {
@@ -992,10 +972,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     <View
                       style={[
                         styles.rowCheck,
-                        isSelected && {
-                          backgroundColor: themeColor,
-                          borderColor: themeColor,
-                        },
+                        isSelected && styles.rowCheckActive,
                       ]}
                     >
                       {isSelected && <Check color="#FFFFFF" size={12} />}
@@ -1028,9 +1005,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     <View
                       style={[
                         styles.bubble,
-                        isMe
-                          ? [styles.myBubble, { backgroundColor: themeColor }]
-                          : styles.otherBubble,
+                        isMe ? styles.myBubble : styles.otherBubble,
                         item.stickerUrl && {
                           backgroundColor: "transparent",
                           borderWidth: 0,
@@ -1052,11 +1027,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         <Text style={styles.forwardedLabel}>Forwarded</Text>
                       )}
                       {!isMe && type !== "DIRECT" && (
-                        <Text
-                          style={[styles.senderName, { color: themeColor }]}
-                        >
-                          {item.senderName}
-                        </Text>
+                        <Text style={styles.senderName}>{item.senderName}</Text>
                       )}
 
                       {item.replyTo && (
@@ -1105,12 +1076,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               >
                                 {item.bookTitle}
                               </Text>
-                              <Text
-                                style={[
-                                  styles.bookBubbleSub,
-                                  { color: themeColor },
-                                ]}
-                              >
+                              <Text style={styles.bookBubbleSub}>
                                 {item.wholeBook
                                   ? "Tap to view full book"
                                   : "Tap to read chapter"}
@@ -1121,10 +1087,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               style={{ padding: 6 }}
                             >
                               <Bookmark
-                                color={themeColor}
+                                color={ACCENT_BLUE}
                                 fill={
                                   bookmarks.includes(item.bookId)
-                                    ? themeColor
+                                    ? ACCENT_BLUE
                                     : "none"
                                 }
                                 size={18}
@@ -1244,7 +1210,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       <Text
                         style={[
                           styles.statusReceiptLabel,
-                          isPending && { color: themeColor },
+                          isPending && { color: ACCENT_BLUE },
                         ]}
                       >
                         {isPending
@@ -1262,24 +1228,25 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }}
       />
 
-      {(!isAtBottom || hasNewBelow) && (
+      {/* Jump-to-Latest Down Arrow */}
+      {(showJumpDown || hasNewBelow) && (
         <TouchableOpacity
-          style={[styles.jumpDownBtn, { borderColor: themeColor }]}
+          style={styles.jumpDownBtn}
           onPress={() => {
+            forceScrollBottomRef.current = true;
             flatListRef.current?.scrollToEnd({ animated: true });
             setHasNewBelow(false);
           }}
         >
           <ChevronDown color="#FFFFFF" size={22} />
-          {hasNewBelow && (
-            <View style={[styles.newDot, { backgroundColor: themeColor }]} />
-          )}
+          {hasNewBelow && <View style={styles.newDot} />}
         </TouchableOpacity>
       )}
 
+      {/* Reply Bar */}
       {replyTo && (
         <View style={styles.replyingBar}>
-          <Text style={{ color: themeColor, fontSize: 12 }} numberOfLines={1}>
+          <Text style={{ color: ACCENT_BLUE, fontSize: 12 }} numberOfLines={1}>
             Replying to {replyTo.senderName}: {replyTo.text || "Media"}
           </Text>
           <TouchableOpacity onPress={() => setReplyTo(null)}>
@@ -1288,67 +1255,76 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
+      {/* Backdrop + Slide-Up Menu for Rotating + / x Button */}
       {attachMenuOpen && !isInputLocked && (
-        <Animated.View
-          style={[
-            styles.slideUpAttachMenu,
-            {
-              opacity: attachSlide,
-              transform: [{ translateY: attachTranslateY }],
-            },
-          ]}
-        >
+        <>
           <TouchableOpacity
-            style={styles.attachOptionRow}
-            onPress={() => {
-              closeAttachMenu();
-              setCameraOpen(true);
-            }}
-          >
-            <Camera color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Camera</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.attachOptionRow}
-            onPress={() => {
-              closeAttachMenu();
-              setGalleryOpen(true);
-            }}
-          >
-            <ImageIcon color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Gallery</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
+            activeOpacity={1}
+            onPress={() => setAttachMenuOpen(false)}
+            style={styles.attachBackdrop}
+          />
+          <Animated.View
             style={[
-              styles.attachOptionRow,
-              type !== "COMMUNITY" && { borderBottomWidth: 0 },
+              styles.slideUpAttachMenu,
+              {
+                opacity: attachAnim,
+                transform: [{ translateY: attachTranslateY }],
+              },
             ]}
-            onPress={() => {
-              closeAttachMenu();
-              setStickerSheetOpen(true);
-            }}
           >
-            <Smile color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Stickers</Text>
-          </TouchableOpacity>
-
-          {type === "COMMUNITY" && (
             <TouchableOpacity
-              style={[styles.attachOptionRow, { borderBottomWidth: 0 }]}
+              style={styles.attachOptionRow}
               onPress={() => {
-                closeAttachMenu();
-                setSyllabusLinkSheet(true);
+                setAttachMenuOpen(false);
+                setCameraOpen(true);
               }}
             >
-              <Link2 color={themeColor} size={18} />
-              <Text style={styles.attachOptionText}>Link Syllabus</Text>
+              <Camera color={ACCENT_BLUE} size={18} />
+              <Text style={styles.attachOptionText}>Camera</Text>
             </TouchableOpacity>
-          )}
-        </Animated.View>
+
+            <TouchableOpacity
+              style={styles.attachOptionRow}
+              onPress={() => {
+                setAttachMenuOpen(false);
+                setGalleryOpen(true);
+              }}
+            >
+              <ImageIcon color={ACCENT_BLUE} size={18} />
+              <Text style={styles.attachOptionText}>Gallery</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.attachOptionRow,
+                type !== "COMMUNITY" && { borderBottomWidth: 0 },
+              ]}
+              onPress={() => {
+                setAttachMenuOpen(false);
+                setStickerSheetOpen(true);
+              }}
+            >
+              <Smile color={ACCENT_BLUE} size={18} />
+              <Text style={styles.attachOptionText}>Stickers</Text>
+            </TouchableOpacity>
+
+            {type === "COMMUNITY" && (
+              <TouchableOpacity
+                style={[styles.attachOptionRow, { borderBottomWidth: 0 }]}
+                onPress={() => {
+                  setAttachMenuOpen(false);
+                  setSyllabusLinkSheet(true);
+                }}
+              >
+                <Link2 color={ACCENT_BLUE} size={18} />
+                <Text style={styles.attachOptionText}>Link Syllabus</Text>
+              </TouchableOpacity>
+            )}
+          </Animated.View>
+        </>
       )}
 
+      {/* Bottom Input Bar */}
       {isInputLocked ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
@@ -1361,7 +1337,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         <View style={styles.inputRow}>
           <TouchableOpacity
             style={styles.plusCircleBtn}
-            onPress={toggleAttachMenu}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setAttachMenuOpen((prev) => !prev);
+            }}
           >
             <Animated.View style={{ transform: [{ rotate: attachSpin }] }}>
               <Plus color="#FFFFFF" size={20} />
@@ -1385,7 +1364,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </View>
 
           <TouchableOpacity
-            style={[styles.sendBtn, { backgroundColor: themeColor }]}
+            style={styles.sendBtn}
             onPress={() => sendTextOrSticker()}
           >
             <CustomSendSvg />
@@ -1393,6 +1372,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
+      {/* 3-Dots Quick Chat Settings Sheet */}
       <HalfBottomSheet
         visible={dotsMenuOpen}
         onClose={() => setDotsMenuOpen(false)}
@@ -1405,7 +1385,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <Pin color={themeColor} size={20} />
+          <Pin color={ACCENT_BLUE} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
               ? "Unpin Chat"
@@ -1420,7 +1400,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <BellOff color={themeColor} size={20} />
+          <BellOff color={ACCENT_BLUE} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.mutedBy?.[currentUser.firebaseUid]
               ? "Unmute Messages"
@@ -1435,7 +1415,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             setDotsMenuOpen(false);
           }}
         >
-          <FolderInput color={themeColor} size={20} />
+          <FolderInput color={ACCENT_BLUE} size={20} />
           <Text style={styles.sheetRowText}>
             {chatMeta?.generalBy?.[currentUser.firebaseUid]
               ? "Move to Primary"
@@ -1476,10 +1456,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               key={cat.title}
               style={[
                 styles.catPill,
-                emojiCategoryIdx === idx && {
-                  backgroundColor: themeColor,
-                  borderColor: themeColor,
-                },
+                emojiCategoryIdx === idx && styles.catPillActive,
               ]}
               onPress={() => setEmojiCategoryIdx(idx)}
             >
@@ -1544,7 +1521,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             onChangeText={setCommentInput}
           />
           <TouchableOpacity
-            style={[styles.commentPostBtn, { backgroundColor: themeColor }]}
+            style={styles.commentPostBtn}
             onPress={postCommunityComment}
           >
             <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
@@ -1566,7 +1543,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         isOnlineNow={isOnlineNow}
         statusText={statusText}
         chatMeta={chatMeta}
-        themeColor={themeColor}
         currentUser={currentUser}
         allUsersMap={allUsersMap}
         sharedMedia={sharedMedia}
@@ -1621,17 +1597,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         visible={galleryOpen}
         onClose={() => setGalleryOpen(false)}
         onSendAssets={handleSendGalleryAssets}
-        onEditSingleAsset={async (asset) => {
-          setGalleryOpen(false);
-          try {
-            const info = await MediaLibrary.getAssetInfoAsync(asset.id);
-            const localUri = info.localUri || asset.uri;
-            const b64 = await FileSystem.readAsStringAsync(localUri, {
-              encoding: FileSystem.EncodingType.Base64,
-            });
-            setEditorBase64(b64);
-          } catch {}
-        }}
+        onOpenEditorWithBase64={(b64) => setEditorBase64(b64)}
       />
 
       <MediaEditorModal
@@ -1680,16 +1646,16 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               onChangeText={setNewPackName}
             />
             <TouchableOpacity
-              style={[styles.addStickerBtn, { borderColor: themeColor }]}
+              style={styles.addStickerBtn}
               onPress={addStickerToNewPack}
             >
-              <Plus color={themeColor} size={18} />
+              <Plus color={ACCENT_BLUE} size={18} />
               <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>
                 Add Sticker Image ({newPackStickers.length})
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.savePackBtn, { backgroundColor: themeColor }]}
+              style={styles.savePackBtn}
               onPress={savePublicStickerPack}
             >
               <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
@@ -1703,9 +1669,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               style={styles.createPackTrigger}
               onPress={() => setCreatingPack(true)}
             >
-              <Plus color={themeColor} size={16} />
+              <Plus color={ACCENT_BLUE} size={16} />
               <Text
-                style={{ color: themeColor, fontWeight: "700", fontSize: 13 }}
+                style={{ color: ACCENT_BLUE, fontWeight: "700", fontSize: 13 }}
               >
                 Create New Sticker Pack
               </Text>
@@ -1767,9 +1733,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
             >
               <Text style={styles.forwardName}>{item.title}</Text>
-              <Text style={[styles.forwardSend, { color: themeColor }]}>
-                Link
-              </Text>
+              <Text style={styles.forwardSend}>Link</Text>
             </TouchableOpacity>
           )}
         />
@@ -1837,6 +1801,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
+    borderBottomColor: ACCENT_BLUE,
   },
   selectCount: {
     color: "#FFFFFF",
@@ -1860,6 +1825,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
+    backgroundColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -1877,6 +1843,7 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: "#000000",
     borderWidth: 1,
+    borderColor: ACCENT_BLUE,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -1922,13 +1889,14 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     marginRight: 2,
   },
+  rowCheckActive: { backgroundColor: ACCENT_BLUE, borderColor: ACCENT_BLUE },
   msgAvatar: { width: 32, height: 32, borderRadius: 16 },
   bubble: {
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 18,
   },
-  myBubble: { borderBottomRightRadius: 4 },
+  myBubble: { backgroundColor: ACCENT_BLUE, borderBottomRightRadius: 4 },
   otherBubble: {
     backgroundColor: "#0B111A",
     borderWidth: 1,
@@ -1942,6 +1910,7 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   senderName: {
+    color: ACCENT_BLUE,
     fontSize: 11,
     fontWeight: "700",
     marginBottom: 3,
@@ -1997,7 +1966,7 @@ const styles = StyleSheet.create({
   },
   bookBubbleFooter: { flexDirection: "row", alignItems: "center", padding: 8 },
   bookBubbleTitle: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
-  bookBubbleSub: { fontSize: 11, fontWeight: "600" },
+  bookBubbleSub: { color: ACCENT_BLUE, fontSize: 11, fontWeight: "600" },
   commentTriggerRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2044,6 +2013,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: "#0B111A",
     borderWidth: 1.5,
+    borderColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -2054,6 +2024,7 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
+    backgroundColor: ACCENT_BLUE,
   },
   swipeIcon: { justifyContent: "center", paddingHorizontal: 14 },
   replyingBar: {
@@ -2070,6 +2041,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
+  },
+  attachBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    bottom: 68,
+    zIndex: 40,
   },
   slideUpAttachMenu: {
     position: "absolute",
@@ -2102,6 +2078,7 @@ const styles = StyleSheet.create({
     gap: 10,
     borderTopWidth: 1,
     borderTopColor: "#0F172A",
+    zIndex: 60,
   },
   plusCircleBtn: {
     width: 38,
@@ -2133,6 +2110,7 @@ const styles = StyleSheet.create({
     width: 46,
     height: 46,
     borderRadius: 23,
+    backgroundColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -2153,6 +2131,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
     marginRight: 7,
+  },
+  catPillActive: {
+    backgroundColor: ACCENT_BLUE,
+    borderColor: ACCENT_BLUE,
   },
   emojiGridCell: {
     width: 46,
@@ -2191,6 +2173,7 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
   },
   commentPostBtn: {
+    backgroundColor: ACCENT_BLUE,
     paddingHorizontal: 16,
     borderRadius: 20,
     justifyContent: "center",
@@ -2204,7 +2187,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "#1E293B",
   },
   forwardName: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  forwardSend: { fontWeight: "700", fontSize: 13 },
+  forwardSend: { color: ACCENT_BLUE, fontWeight: "700", fontSize: 13 },
   createPackTrigger: {
     flexDirection: "row",
     alignItems: "center",
@@ -2231,8 +2214,10 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: "#000000",
     borderWidth: 1,
+    borderColor: ACCENT_BLUE,
   },
   savePackBtn: {
+    backgroundColor: ACCENT_BLUE,
     padding: 13,
     borderRadius: 10,
     alignItems: "center",
