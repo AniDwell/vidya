@@ -22,11 +22,10 @@ const SAVED_EDUID_KEY = "@educhat_last_eduid";
 const HEAD_ADMIN_EMAIL = "headadmin.official@educhat.app";
 
 export default function LoginScreen({ onLoginSuccess }) {
-  const [mode, setMode] = useState("LOGIN"); // "LOGIN" | "SIGNUP"
+  const [mode, setMode] = useState("LOGIN");
   const [eduIdInput, setEduIdInput] = useState("");
   const [password, setPassword] = useState("");
 
-  // Sign Up Fields
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [bio, setBio] = useState("");
@@ -120,7 +119,6 @@ export default function LoginScreen({ onLoginSuccess }) {
     }
     setLoading(true);
     try {
-      // Official Head Admin Login Check (EDU-AMNIN / admin123)
       if (cleanId === "EDU-AMNIN" && password === "admin123") {
         await handleHeadAdminLogin();
         return;
@@ -387,11 +385,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  tabBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 9 },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+    borderRadius: 9,
+  },
   tabBtnActive: { backgroundColor: "#0084FF" },
   tabText: { color: "#94A3B8", fontWeight: "700", fontSize: 14 },
   tabTextActive: { color: "#FFFFFF" },
-  error: { color: "#EF4444", fontSize: 13, marginBottom: 12, textAlign: "center" },
+  error: {
+    color: "#EF4444",
+    fontSize: 13,
+    marginBottom: 12,
+    textAlign: "center",
+  },
   input: {
     width: "100%",
     backgroundColor: "#000000",
