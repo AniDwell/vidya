@@ -62,6 +62,7 @@ import {
 } from "../components/BottomSheetModal";
 import ChatWallpaperSvg from "../components/ChatWallpaperSvg";
 import ChatInfoModal from "../components/ChatInfoModal";
+import CommunityCommentsSheet from "../components/CommunityCommentsSheet";
 import MediaEditorModal, {
   WhatsAppCameraModal,
   WhatsAppGalleryModal,
@@ -120,7 +121,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const lastTapMap = useRef({});
 
-  // Scroll state refs to prevent FlatList jump-to-top bug
   const flatListRef = useRef(null);
   const isAtBottomRef = useRef(true);
   const forceScrollBottomRef = useRef(true);
@@ -128,7 +128,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const prevMsgCount = useRef(0);
 
-  // Rotating + <-> x Icon & Slide-Up Attachment Drawer
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const attachAnim = useRef(new Animated.Value(0)).current;
 
@@ -140,10 +139,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [mediaToDelete, setMediaToDelete] = useState(null);
-
   const [commentMsg, setCommentMsg] = useState(null);
-  const [commentsList, setCommentsList] = useState([]);
-  const [commentInput, setCommentInput] = useState("");
 
   const [forwardMessages, setForwardMessages] = useState([]);
   const [myChats, setMyChats] = useState([]);
@@ -157,7 +153,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
   const [pfpModal, setPfpModal] = useState({ visible: false, url: "", name: "" });
 
-  // Sync + / x rotation cleanly whenever attachMenuOpen changes
   useEffect(() => {
     Animated.timing(attachAnim, {
       toValue: attachMenuOpen ? 1 : 0,
@@ -185,10 +180,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     type === "GROUP" && !!chatMeta?.onlyAdminsCanSend && !isGroupAdmin;
 
   const specialPosters = chatMeta?.specialAdmins || [ownerId];
-  const isCommunityReadOnly =
-    type === "COMMUNITY" &&
-    ownerId !== currentUser.firebaseUid &&
-    !specialPosters.includes(currentUser.firebaseUid);
+  const isCommunityAdmin =
+    ownerId === currentUser.firebaseUid ||
+    specialPosters.includes(currentUser.firebaseUid);
+  const isCommunityReadOnly = type === "COMMUNITY" && !isCommunityAdmin;
 
   const isInputLocked = isCommunityReadOnly || isGroupRestricted;
 
@@ -304,17 +299,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   }, [chatId, currentUser.firebaseUid]);
 
   useEffect(() => {
-    if (!commentMsg) return;
-    const q = query(
-      collection(db, "chats", chatId, "messages", commentMsg.id, "comments"),
-      orderBy("createdAt", "asc")
-    );
-    return onSnapshot(q, (snap) => {
-      setCommentsList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
-  }, [chatId, commentMsg?.id]);
-
-  useEffect(() => {
     const q = query(
       collection(db, "chats"),
       where("participants", "array-contains", currentUser.firebaseUid)
@@ -361,7 +345,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), updates).catch(() => {});
   };
 
-  // Synchronous 0ms Optimistic Send for BOTH Text & Images
   const sendWithOptimisticStatus = async ({
     localPreviewPayload,
     uploadFn,
@@ -528,24 +511,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await deleteDoc(doc(db, "chats", chatId, "messages", item.id)).catch(
       () => {}
     );
-  };
-
-  const postCommunityComment = async () => {
-    if (!commentMsg || !commentInput.trim()) return;
-    await addDoc(
-      collection(db, "chats", chatId, "messages", commentMsg.id, "comments"),
-      {
-        text: commentInput.trim(),
-        senderId: currentUser.firebaseUid,
-        senderName: currentUser.username,
-        senderPhoto: currentUser.photoUrl,
-        createdAt: Date.now(),
-      }
-    );
-    await updateDoc(doc(db, "chats", chatId, "messages", commentMsg.id), {
-      commentCount: increment(1),
-    });
-    setCommentInput("");
   };
 
   const toggleMessageSelection = (msgId) => {
@@ -1228,7 +1193,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }}
       />
 
-      {/* Jump-to-Latest Down Arrow */}
       {(showJumpDown || hasNewBelow) && (
         <TouchableOpacity
           style={styles.jumpDownBtn}
@@ -1243,7 +1207,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </TouchableOpacity>
       )}
 
-      {/* Reply Bar */}
       {replyTo && (
         <View style={styles.replyingBar}>
           <Text style={{ color: ACCENT_BLUE, fontSize: 12 }} numberOfLines={1}>
@@ -1255,7 +1218,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Backdrop + Slide-Up Menu for Rotating + / x Button */}
       {attachMenuOpen && !isInputLocked && (
         <>
           <TouchableOpacity
@@ -1324,7 +1286,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </>
       )}
 
-      {/* Bottom Input Bar */}
       {isInputLocked ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
@@ -1490,46 +1451,15 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </ScrollView>
       </HalfBottomSheet>
 
-      <HalfBottomSheet
+      {/* Modular Community Comments Sheet (Like + Reply + Send SVG + Self/Admin Delete) */}
+      <CommunityCommentsSheet
         visible={!!commentMsg}
         onClose={() => setCommentMsg(null)}
-        title={`Comments (${commentsList.length})`}
-      >
-        <FlatList
-          data={commentsList}
-          keyExtractor={(c) => c.id}
-          contentContainerStyle={{ paddingBottom: 60 }}
-          renderItem={({ item }) => (
-            <View style={styles.commentRow}>
-              <Image
-                source={{ uri: item.senderPhoto }}
-                style={styles.commentAvatar}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.commentAuthor}>{item.senderName}</Text>
-                <Text style={styles.commentBody}>{item.text}</Text>
-              </View>
-            </View>
-          )}
-        />
-        <View style={styles.commentInputBar}>
-          <TextInput
-            style={styles.commentField}
-            placeholder="Write a comment..."
-            placeholderTextColor="#64748B"
-            value={commentInput}
-            onChangeText={setCommentInput}
-          />
-          <TouchableOpacity
-            style={styles.commentPostBtn}
-            onPress={postCommunityComment}
-          >
-            <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
-              Post
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </HalfBottomSheet>
+        chatId={chatId}
+        message={commentMsg}
+        currentUser={currentUser}
+        isCommunityAdmin={isCommunityAdmin}
+      />
 
       <ChatInfoModal
         visible={infoOpen}
@@ -2145,38 +2075,6 @@ const styles = StyleSheet.create({
     borderColor: "#1E293B",
     justifyContent: "center",
     alignItems: "center",
-  },
-  commentRow: {
-    flexDirection: "row",
-    gap: 10,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-  },
-  commentAvatar: { width: 34, height: 34, borderRadius: 17 },
-  commentAuthor: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
-  commentBody: { color: "#CBD5E1", fontSize: 13, marginTop: 2 },
-  commentInputBar: {
-    flexDirection: "row",
-    gap: 8,
-    paddingTop: 8,
-    backgroundColor: "#0B111A",
-  },
-  commentField: {
-    flex: 1,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 20,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    color: "#FFFFFF",
-  },
-  commentPostBtn: {
-    backgroundColor: ACCENT_BLUE,
-    paddingHorizontal: 16,
-    borderRadius: 20,
-    justifyContent: "center",
   },
   forwardItem: {
     flexDirection: "row",
