@@ -6,10 +6,11 @@ import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { Home, Globe, BookOpen, User } from "lucide-react-native";
 import { onAuthStateChanged } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
 import * as Notifications from "expo-notifications";
 
 import { auth, db } from "./src/config/firebase";
+import LivePageWrapper from "./src/components/LiveCodeTerminal";
 import LoginScreen from "./src/screens/LoginScreen";
 import HomeScreen from "./src/screens/HomeScreen";
 import ChatRoomScreen from "./src/screens/ChatRoomScreen";
@@ -46,28 +47,44 @@ function MainTabs({ currentUser, onLogout }) {
         name="Home"
         options={{ tabBarIcon: ({ color }) => <Home color={color} size={22} /> }}
       >
-        {(props) => <HomeScreen {...props} currentUser={currentUser} filterType="ALL" />}
+        {(props) => (
+          <LivePageWrapper pageKey="HomeScreen" screenProps={{ ...props, currentUser }}>
+            <HomeScreen {...props} currentUser={currentUser} filterType="ALL" />
+          </LivePageWrapper>
+        )}
       </Tab.Screen>
 
       <Tab.Screen
         name="Community"
         options={{ tabBarIcon: ({ color }) => <Globe color={color} size={22} /> }}
       >
-        {(props) => <HomeScreen {...props} currentUser={currentUser} filterType="COMMUNITY" />}
+        {(props) => (
+          <LivePageWrapper pageKey="CommunityScreen" screenProps={{ ...props, currentUser }}>
+            <HomeScreen {...props} currentUser={currentUser} filterType="COMMUNITY" />
+          </LivePageWrapper>
+        )}
       </Tab.Screen>
 
       <Tab.Screen
         name="Syllabus"
         options={{ tabBarIcon: ({ color }) => <BookOpen color={color} size={22} /> }}
       >
-        {(props) => <SyllabusScreen {...props} currentUser={currentUser} />}
+        {(props) => (
+          <LivePageWrapper pageKey="SyllabusScreen" screenProps={{ ...props, currentUser }}>
+            <SyllabusScreen {...props} currentUser={currentUser} />
+          </LivePageWrapper>
+        )}
       </Tab.Screen>
 
       <Tab.Screen
         name="Profile"
         options={{ tabBarIcon: ({ color }) => <User color={color} size={22} /> }}
       >
-        {(props) => <ProfileScreen {...props} currentUser={currentUser} onLogout={onLogout} />}
+        {(props) => (
+          <LivePageWrapper pageKey="ProfileScreen" screenProps={{ ...props, currentUser }}>
+            <ProfileScreen {...props} currentUser={currentUser} onLogout={onLogout} />
+          </LivePageWrapper>
+        )}
       </Tab.Screen>
     </Tab.Navigator>
   );
@@ -91,6 +108,19 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Presence Heartbeat: keeps green active dot & "Active Xm ago" updated live
+  useEffect(() => {
+    if (!currentUser?.firebaseUid) return;
+    const ping = () => {
+      updateDoc(doc(db, "users", currentUser.firebaseUid), {
+        lastActive: Date.now(),
+      }).catch(() => {});
+    };
+    ping();
+    const timer = setInterval(ping, 60000);
+    return () => clearInterval(timer);
+  }, [currentUser?.firebaseUid]);
+
   if (booting) {
     return (
       <View style={{ flex: 1, backgroundColor: "#000000", justifyContent: "center", alignItems: "center" }}>
@@ -100,7 +130,11 @@ export default function App() {
   }
 
   if (!currentUser) {
-    return <LoginScreen onLoginSuccess={setCurrentUser} />;
+    return (
+      <LivePageWrapper pageKey="LoginScreen">
+        <LoginScreen onLoginSuccess={setCurrentUser} />
+      </LivePageWrapper>
+    );
   }
 
   return (
@@ -117,7 +151,11 @@ export default function App() {
             )}
           </Stack.Screen>
           <Stack.Screen name="ChatRoom">
-            {(props) => <ChatRoomScreen {...props} currentUser={currentUser} />}
+            {(props) => (
+              <LivePageWrapper pageKey="ChatRoomScreen" screenProps={{ ...props, currentUser }}>
+                <ChatRoomScreen {...props} currentUser={currentUser} />
+              </LivePageWrapper>
+            )}
           </Stack.Screen>
         </Stack.Navigator>
       </NavigationContainer>
