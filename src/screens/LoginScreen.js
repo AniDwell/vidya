@@ -1,14 +1,27 @@
 import React, { useState, useEffect } from "react";
 import {
-  View, Text, TextInput, TouchableOpacity, Image, ScrollView, StyleSheet, ActivityIndicator
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  Image,
+  ScrollView,
+  StyleSheet,
+  ActivityIndicator,
 } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as ImagePicker from "expo-image-picker";
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
+import {
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+} from "firebase/auth";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { auth, db, uploadImageToHost } from "../config/firebase";
 
 const SAVED_EDUID_KEY = "@educhat_last_eduid";
+const HEAD_ADMIN_ID = "EDU-AMNIN";
+const HEAD_ADMIN_PASS = "admin123";
+const HEAD_ADMIN_EMAIL = "headadmin@educhat.app";
 
 export default function LoginScreen({ onLoginSuccess }) {
   const [mode, setMode] = useState("LOGIN"); // "LOGIN" | "SIGNUP"
@@ -34,7 +47,9 @@ export default function LoginScreen({ onLoginSuccess }) {
   const generateUniqueUID = () => {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let code = "EDU-";
-    for (let i = 0; i < 6; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (let i = 0; i < 6; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
     return code;
   };
 
@@ -48,19 +63,81 @@ export default function LoginScreen({ onLoginSuccess }) {
     if (!res.canceled) setPhotoUri(res.assets[0].uri);
   };
 
+  const handleHeadAdminLogin = async () => {
+    let userCred;
+    try {
+      userCred = await signInWithEmailAndPassword(
+        auth,
+        HEAD_ADMIN_EMAIL,
+        HEAD_ADMIN_PASS
+      );
+    } catch {
+      userCred = await createUserWithEmailAndPassword(
+        auth,
+        HEAD_ADMIN_EMAIL,
+        HEAD_ADMIN_PASS
+      );
+    }
+
+    const uid = userCred.user.uid;
+    const existingSnap = await getDoc(doc(db, "users", uid));
+    const existingData = existingSnap.exists() ? existingSnap.data() : {};
+
+    const adminProfile = {
+      firebaseUid: uid,
+      customUid: HEAD_ADMIN_ID,
+      username: existingData.username || "EduChat Official",
+      email: HEAD_ADMIN_EMAIL,
+      bio: existingData.bio || "Official Head Administrator • EduChat",
+      bioChannels: existingData.bioChannels || [],
+      photoUrl:
+        existingData.photoUrl ||
+        "https://ui-avatars.com/api/?name=Official+Admin&background=0084FF&color=fff",
+      isHeadAdmin: true,
+      blueTick: true,
+      officialTag: "Official",
+      canCreateCommunity: true,
+      canUploadBooks: true,
+      isBanned: false,
+      lastActive: Date.now(),
+      createdAt: existingData.createdAt || Date.now(),
+    };
+
+    await setDoc(doc(db, "users", uid), adminProfile, { merge: true });
+    await setDoc(
+      doc(db, "uid_lookup", HEAD_ADMIN_ID),
+      { firebaseUid: uid, email: HEAD_ADMIN_EMAIL },
+      { merge: true }
+    );
+    await AsyncStorage.setItem(SAVED_EDUID_KEY, HEAD_ADMIN_ID);
+    onLoginSuccess(adminProfile);
+  };
+
   const handleLogin = async () => {
     setErrorMsg("");
     const cleanId = eduIdInput.trim().toUpperCase();
-    if (!cleanId || !password) return setErrorMsg("Edu ID aur Password dono daalein.");
+    if (!cleanId || !password) {
+      return setErrorMsg("Edu ID aur Password dono daalein.");
+    }
     setLoading(true);
     try {
+      // Head Admin Special Credentials Check
+      if (cleanId === HEAD_ADMIN_ID && password === HEAD_ADMIN_PASS) {
+        await handleHeadAdminLogin();
+        return;
+      }
+
       const lookupSnap = await getDoc(doc(db, "uid_lookup", cleanId));
       if (!lookupSnap.exists() || !lookupSnap.data().email) {
         setLoading(false);
         return setErrorMsg("Invalid Edu ID. Pehle Sign Up karein.");
       }
       const userEmail = lookupSnap.data().email;
-      const userCred = await signInWithEmailAndPassword(auth, userEmail, password);
+      const userCred = await signInWithEmailAndPassword(
+        auth,
+        userEmail,
+        password
+      );
       await AsyncStorage.setItem(SAVED_EDUID_KEY, cleanId);
 
       const userDoc = await getDoc(doc(db, "users", userCred.user.uid));
@@ -83,7 +160,11 @@ export default function LoginScreen({ onLoginSuccess }) {
     }
     setLoading(true);
     try {
-      const userCred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const userCred = await createUserWithEmailAndPassword(
+        auth,
+        email.trim(),
+        password
+      );
       let photoUrl =
         "https://ui-avatars.com/api/?name=" +
         encodeURIComponent(username.trim()) +
@@ -92,11 +173,13 @@ export default function LoginScreen({ onLoginSuccess }) {
       if (photoUri) {
         try {
           photoUrl = await uploadImageToHost(photoUri);
-        } catch (e) {}
+        } catch {}
       }
 
       const customUid = generateUniqueUID();
-      const bioChannels = channelTag.trim() ? [{ name: channelTag.trim(), chatId: "" }] : [];
+      const bioChannels = channelTag.trim()
+        ? [{ name: channelTag.trim(), chatId: "" }]
+        : [];
 
       const userData = {
         firebaseUid: userCred.user.uid,
@@ -106,6 +189,13 @@ export default function LoginScreen({ onLoginSuccess }) {
         bio: bio.trim() || "Learning on EduChat",
         bioChannels,
         photoUrl,
+        isHeadAdmin: false,
+        blueTick: false,
+        officialTag: "",
+        canCreateCommunity: false,
+        canUploadBooks: true,
+        isBanned: false,
+        lastActive: Date.now(),
         createdAt: Date.now(),
       };
 
@@ -134,22 +224,43 @@ export default function LoginScreen({ onLoginSuccess }) {
         <Image source={require("../../assets/icon.png")} style={styles.logo} />
         <Text style={styles.brand}>EDUCHAT</Text>
         <Text style={styles.sub}>
-          {mode === "LOGIN" ? "Sign in with your Edu ID" : "Create your EduChat account"}
+          {mode === "LOGIN"
+            ? "Sign in with your Edu ID"
+            : "Create your EduChat account"}
         </Text>
 
-        {/* Mode Switcher */}
         <View style={styles.tabRow}>
           <TouchableOpacity
             style={[styles.tabBtn, mode === "LOGIN" && styles.tabBtnActive]}
-            onPress={() => { setMode("LOGIN"); setErrorMsg(""); }}
+            onPress={() => {
+              setMode("LOGIN");
+              setErrorMsg("");
+            }}
           >
-            <Text style={[styles.tabText, mode === "LOGIN" && styles.tabTextActive]}>Sign In</Text>
+            <Text
+              style={[
+                styles.tabText,
+                mode === "LOGIN" && styles.tabTextActive,
+              ]}
+            >
+              Sign In
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabBtn, mode === "SIGNUP" && styles.tabBtnActive]}
-            onPress={() => { setMode("SIGNUP"); setErrorMsg(""); }}
+            onPress={() => {
+              setMode("SIGNUP");
+              setErrorMsg("");
+            }}
           >
-            <Text style={[styles.tabText, mode === "SIGNUP" && styles.tabTextActive]}>Sign Up</Text>
+            <Text
+              style={[
+                styles.tabText,
+                mode === "SIGNUP" && styles.tabTextActive,
+              ]}
+            >
+              Sign Up
+            </Text>
           </TouchableOpacity>
         </View>
 
@@ -173,8 +284,16 @@ export default function LoginScreen({ onLoginSuccess }) {
               onChangeText={setPassword}
               secureTextEntry
             />
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleLogin} disabled={loading}>
-              {loading ? <ActivityIndicator color="#FFF" /> : <Text style={styles.primaryText}>Enter App</Text>}
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={handleLogin}
+              disabled={loading}
+            >
+              {loading ? (
+                <ActivityIndicator color="#FFF" />
+              ) : (
+                <Text style={styles.primaryText}>Enter App</Text>
+              )}
             </TouchableOpacity>
           </>
         ) : (
@@ -225,11 +344,17 @@ export default function LoginScreen({ onLoginSuccess }) {
               value={channelTag}
               onChangeText={setChannelTag}
             />
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleSignUp} disabled={loading}>
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={handleSignUp}
+              disabled={loading}
+            >
               {loading ? (
                 <ActivityIndicator color="#FFF" />
               ) : (
-                <Text style={styles.primaryText}>Create Account & Generate Edu ID</Text>
+                <Text style={styles.primaryText}>
+                  Create Account & Generate Edu ID
+                </Text>
               )}
             </TouchableOpacity>
           </>
@@ -251,7 +376,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   logo: { width: 64, height: 64, marginBottom: 8 },
-  brand: { color: "#FFFFFF", fontSize: 22, fontWeight: "800", letterSpacing: 2 },
+  brand: {
+    color: "#FFFFFF",
+    fontSize: 22,
+    fontWeight: "800",
+    letterSpacing: 2,
+  },
   sub: { color: "#94A3B8", fontSize: 13, marginBottom: 18 },
   tabRow: {
     flexDirection: "row",
@@ -263,11 +393,21 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  tabBtn: { flex: 1, paddingVertical: 10, alignItems: "center", borderRadius: 8 },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: "center",
+    borderRadius: 8,
+  },
   tabBtnActive: { backgroundColor: "#0084FF" },
   tabText: { color: "#94A3B8", fontWeight: "700", fontSize: 14 },
   tabTextActive: { color: "#FFFFFF" },
-  error: { color: "#EF4444", fontSize: 13, marginBottom: 12, textAlign: "center" },
+  error: {
+    color: "#EF4444",
+    fontSize: 13,
+    marginBottom: 12,
+    textAlign: "center",
+  },
   input: {
     width: "100%",
     backgroundColor: "#000000",
