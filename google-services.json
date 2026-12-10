@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "495334372229",
+    "project_id": "yashraj-3615",
+    "storage_bucket": "yashraj-3615.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:495334372229:android:156f516653303ac8bc0aec",
+        "android_client_info": {
+          "package_name": "com.yashraj.educhat"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "495334372229-sh683culrf3nd1e4864on2tg30tscaoa.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAFfrfEsR61L8V1kqNF8gcyO4mC7v036FI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "495334372229-sh683culrf3nd1e4864on2tg30tscaoa.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
