@@ -1,14 +1,14 @@
 import React, { useState, useRef } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, Image, FlatList, ActivityIndicator, StyleSheet
+  View, Text, TextInput, Modal, TouchableOpacity, Image, FlatList, ActivityIndicator, StyleSheet
 } from "react-native";
 import { WebView } from "react-native-webview";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
-import { Check, FileText, Upload, X } from "lucide-react-native";
+import { Check, FileText, Upload, X, Lock } from "lucide-react-native";
 import { uploadImageToHost } from "../config/firebase";
 
-const PDF_SCRAPER_HTML = `
+const PDF_EXTRACTOR_HTML = `
 <!DOCTYPE html>
 <html>
 <head>
@@ -19,6 +19,7 @@ const PDF_SCRAPER_HTML = `
 <script>
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   let chunks = [];
+  let cachedBase64 = '';
 
   function handleMsg(event) {
     try {
@@ -28,8 +29,11 @@ const PDF_SCRAPER_HTML = `
       } else if (msg.type === 'CHUNK') {
         chunks.push(msg.data);
       } else if (msg.type === 'END') {
-        scrapePdf(chunks.join(''));
+        cachedBase64 = chunks.join('');
         chunks = [];
+        extractPdf(cachedBase64, msg.password || '');
+      } else if (msg.type === 'RETRY_PASSWORD') {
+        extractPdf(cachedBase64, msg.password || '');
       }
     } catch (e) {
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', error: e.message }));
@@ -39,27 +43,36 @@ const PDF_SCRAPER_HTML = `
   window.addEventListener('message', handleMsg);
   document.addEventListener('message', handleMsg);
 
-  async function scrapePdf(base64Data) {
+  async function extractPdf(base64Data, password) {
     try {
       const raw = atob(base64Data);
       const arr = new Uint8Array(raw.length);
       for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-      const pdf = await pdfjsLib.getDocument({ data: arr }).promise;
+      const loadingTask = pdfjsLib.getDocument({ data: arr, password: password || undefined });
+      const pdf = await loadingTask.promise;
+
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'TOTAL', total: pdf.numPages }));
       const canvas = document.getElementById('c');
       const ctx = canvas.getContext('2d');
       for (let p = 1; p <= pdf.numPages; p++) {
         const page = await pdf.getPage(p);
-        const viewport = page.getViewport({ scale: 1.1 });
+        const viewport = page.getViewport({ scale: 1.15 });
         canvas.width = viewport.width;
         canvas.height = viewport.height;
         await page.render({ canvasContext: ctx, viewport }).promise;
-        const jpeg = canvas.toDataURL('image/jpeg', 0.78);
+        const jpeg = canvas.toDataURL('image/jpeg', 0.8);
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PAGE', page: p, data: jpeg }));
       }
       window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'DONE' }));
     } catch (e) {
-      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', error: e.message }));
+      if (e && (e.name === 'PasswordException' || e.code === 1 || e.code === 2)) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'NEED_PASSWORD',
+          incorrect: e.code === 2
+        }));
+      } else {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ERROR', error: e.message || 'Failed to read PDF' }));
+      }
     }
   }
 
@@ -75,10 +88,12 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
   const [pdfName, setPdfName] = useState("");
   const [pdfUri, setPdfUri] = useState(null);
   const [webReady, setWebReady] = useState(false);
-  const [statusText, setStatusText] = useState("Select a PDF to scrape pages as JPEG");
+  const [statusText, setStatusText] = useState("Select a PDF file to convert pages into images");
   const [totalPages, setTotalPages] = useState(0);
   const [uploadedPages, setUploadedPages] = useState([]);
-  const [stage, setStage] = useState("PICK");
+  const [stage, setStage] = useState("PICK"); // "PICK" | "LOCKED" | "PROCESSING" | "CATALOGUE"
+  const [pdfPassword, setPdfPassword] = useState("");
+  const [passError, setPassError] = useState("");
   const webViewRef = useRef(null);
 
   const pickPdf = async () => {
@@ -90,21 +105,24 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
       if (!res.canceled && res.assets?.[0]) {
         setPdfName(res.assets[0].name);
         setPdfUri(res.assets[0].uri);
-        setStatusText(`Ready: ${res.assets[0].name}`);
+        setPdfPassword("");
+        setPassError("");
+        setStage("PICK");
+        setStatusText(`Selected: ${res.assets[0].name}`);
       }
     } catch (e) {
-      setStatusText("PDF pick error: " + e.message);
+      setStatusText("PDF selection error: " + e.message);
     }
   };
 
-  const startScrape = async () => {
+  const startExtraction = async () => {
     if (!pdfUri || !webViewRef.current || !webReady) {
-      setStatusText("Scraper engine loading... 2 second baad dobara tap karein.");
+      setStatusText("Engine loading... tap again in 2 seconds.");
       return;
     }
     setUploadedPages([]);
-    setStage("SCRAPING");
-    setStatusText("Reading PDF safely in chunks...");
+    setStage("PROCESSING");
+    setStatusText("Reading PDF document...");
 
     try {
       const b64 = await FileSystem.readAsStringAsync(pdfUri, {
@@ -113,7 +131,6 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
 
       webViewRef.current.postMessage(JSON.stringify({ type: "START" }));
 
-      // Send in 100KB chunks to prevent Android Binder crash
       const CHUNK_SIZE = 100000;
       for (let i = 0; i < b64.length; i += CHUNK_SIZE) {
         const slice = b64.slice(i, i + CHUNK_SIZE);
@@ -121,11 +138,21 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
         await new Promise((r) => setTimeout(r, 15));
       }
 
-      webViewRef.current.postMessage(JSON.stringify({ type: "END" }));
+      webViewRef.current.postMessage(JSON.stringify({ type: "END", password: pdfPassword }));
     } catch (e) {
       setStage("PICK");
       setStatusText("File read error: " + e.message);
     }
+  };
+
+  const unlockWithPassword = () => {
+    if (!pdfPassword.trim() || !webViewRef.current) return;
+    setPassError("");
+    setStage("PROCESSING");
+    setStatusText("Unlocking PDF...");
+    webViewRef.current.postMessage(
+      JSON.stringify({ type: "RETRY_PASSWORD", password: pdfPassword })
+    );
   };
 
   const handleWebMessage = async (event) => {
@@ -133,6 +160,9 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
       const msg = JSON.parse(event.nativeEvent.data);
       if (msg.type === "READY") {
         setWebReady(true);
+      } else if (msg.type === "NEED_PASSWORD") {
+        setStage("LOCKED");
+        setPassError(msg.incorrect ? "Incorrect password. Please try again." : "");
       } else if (msg.type === "TOTAL") {
         setTotalPages(msg.total);
         setStatusText(`Found ${msg.total} pages. Converting & uploading...`);
@@ -141,16 +171,16 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
         try {
           const url = await uploadImageToHost(msg.data, true);
           setUploadedPages((prev) => [...prev, { page: msg.page, url, selected: true }]);
-        } catch (err) {
-          setStatusText(`Page ${msg.page} upload failed, continuing...`);
+        } catch {
+          setStatusText(`Page ${msg.page} upload skipped, continuing...`);
         }
       } else if (msg.type === "DONE") {
         setStage("CATALOGUE");
       } else if (msg.type === "ERROR") {
         setStage("PICK");
-        setStatusText("Scrape error: " + msg.error);
+        setStatusText("Error: " + msg.error);
       }
-    } catch (e) {}
+    } catch {}
   };
 
   const togglePageSelection = (pageNum) => {
@@ -166,6 +196,7 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
     setStage("PICK");
     setPdfUri(null);
     setPdfName("");
+    setPdfPassword("");
     setUploadedPages([]);
   };
 
@@ -173,9 +204,9 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
         <View style={styles.header}>
-          <Text style={styles.title}>PDF Page Scraper</Text>
-          <TouchableOpacity onPress={onClose}>
-            <X color="#94A3B8" size={24} />
+          <Text style={styles.title}>PDF Page Extractor</Text>
+          <TouchableOpacity onPress={onClose} style={{ padding: 4 }}>
+            <X color="#94A3B8" size={22} />
           </TouchableOpacity>
         </View>
 
@@ -183,7 +214,7 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
           <WebView
             ref={webViewRef}
             originWhitelist={["*"]}
-            source={{ html: PDF_SCRAPER_HTML }}
+            source={{ html: PDF_EXTRACTOR_HTML }}
             onMessage={handleWebMessage}
             javaScriptEnabled
             domStorageEnabled
@@ -192,7 +223,7 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
 
         {stage === "PICK" && (
           <View style={styles.centerBox}>
-            <FileText color="#0084FF" size={48} />
+            <FileText color="#0084FF" size={44} />
             <Text style={styles.status}>{statusText}</Text>
 
             <TouchableOpacity style={styles.secondaryBtn} onPress={pickPdf}>
@@ -203,14 +234,42 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
             </TouchableOpacity>
 
             {pdfUri && (
-              <TouchableOpacity style={styles.primaryBtn} onPress={startScrape}>
-                <Text style={styles.primaryBtnText}>Hit Scrape & Upload Pages</Text>
+              <TouchableOpacity style={styles.primaryBtn} onPress={startExtraction}>
+                <Text style={styles.primaryBtnText}>Extract & Upload Pages</Text>
               </TouchableOpacity>
             )}
           </View>
         )}
 
-        {stage === "SCRAPING" && (
+        {stage === "LOCKED" && (
+          <View style={styles.centerBox}>
+            <Lock color="#0084FF" size={44} />
+            <Text style={styles.status}>This PDF is Password Protected</Text>
+            <Text style={styles.lockHint}>Enter the document password to unlock and extract pages</Text>
+
+            {passError ? <Text style={styles.errorText}>{passError}</Text> : null}
+
+            <TextInput
+              style={styles.passInput}
+              placeholder="Enter PDF password..."
+              placeholderTextColor="#64748B"
+              value={pdfPassword}
+              onChangeText={setPdfPassword}
+              secureTextEntry
+              autoCapitalize="none"
+            />
+
+            <TouchableOpacity style={styles.primaryBtn} onPress={unlockWithPassword}>
+              <Text style={styles.primaryBtnText}>Unlock & Extract Pages</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity onPress={() => setStage("PICK")}>
+              <Text style={{ color: "#94A3B8", marginTop: 8 }}>Choose Another PDF</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {stage === "PROCESSING" && (
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color="#0084FF" />
             <Text style={styles.status}>{statusText}</Text>
@@ -263,9 +322,9 @@ export default function PdfScraperModal({ visible, onClose, onPagesConfirmed }) 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
   header: {
-    paddingTop: 48,
-    paddingHorizontal: 16,
-    paddingBottom: 14,
+    paddingTop: 36,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
     backgroundColor: "#0B111A",
     flexDirection: "row",
     justifyContent: "space-between",
@@ -273,9 +332,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
-  title: { color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
-  centerBox: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 14 },
-  status: { color: "#FFFFFF", fontSize: 15, textAlign: "center", fontWeight: "600" },
+  title: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
+  centerBox: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 12 },
+  status: { color: "#FFFFFF", fontSize: 15, textAlign: "center", fontWeight: "700" },
+  lockHint: { color: "#94A3B8", fontSize: 12, textAlign: "center" },
+  errorText: { color: "#EF4444", fontSize: 12, fontWeight: "600" },
+  passInput: {
+    width: "100%",
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#0084FF",
+    borderRadius: 10,
+    padding: 13,
+    color: "#FFFFFF",
+  },
   subStatus: { color: "#0084FF", fontSize: 13, fontWeight: "700" },
   secondaryBtn: {
     flexDirection: "row",
@@ -285,20 +355,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
     paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderRadius: 12,
+    paddingVertical: 13,
+    borderRadius: 10,
     width: "100%",
     justifyContent: "center",
   },
-  secondaryBtnText: { color: "#FFFFFF", fontWeight: "600", fontSize: 15 },
+  secondaryBtnText: { color: "#FFFFFF", fontWeight: "600", fontSize: 14 },
   primaryBtn: {
     backgroundColor: "#0084FF",
-    paddingVertical: 14,
-    borderRadius: 12,
+    paddingVertical: 13,
+    borderRadius: 10,
     width: "100%",
     alignItems: "center",
   },
-  primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 },
   catalogueHint: { color: "#94A3B8", fontSize: 12, paddingHorizontal: 14, paddingTop: 10 },
   pageCard: {
     flex: 1,
@@ -323,5 +393,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   checkCircleActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  footerBar: { padding: 14, backgroundColor: "#0B111A", borderTopWidth: 1, borderTopColor: "#1E293B" },
+  footerBar: { padding: 12, backgroundColor: "#0B111A", borderTopWidth: 1, borderTopColor: "#1E293B" },
 });
