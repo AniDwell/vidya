@@ -8,12 +8,14 @@ import {
   Image,
   ScrollView,
   Modal,
+  Animated,
   StyleSheet,
 } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
 import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system";
 import * as Haptics from "expo-haptics";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Path } from "react-native-svg";
 import {
   ArrowLeft,
@@ -29,12 +31,13 @@ import {
   ChevronDown,
   BellOff,
   FolderInput,
-  Eye,
   Bookmark,
   Trash2,
   Check,
   X,
   MoreHorizontal,
+  MessageSquare,
+  Palette,
 } from "lucide-react-native";
 import {
   collection,
@@ -59,12 +62,19 @@ import {
 } from "../components/BottomSheetModal";
 import ChatWallpaperSvg from "../components/ChatWallpaperSvg";
 import MediaEditorModal from "../components/MediaEditorModal";
+import { EMOJI_CATEGORIES } from "../constants/emojis";
 
-const DEFAULT_REACTIONS = ["❤️", "😂", "🔥", "👍", "😮"];
-const EXTRA_EMOJIS = [
-  "😍", "🥳", "😭", "🤯", "👏", "🙌", "💯", "🎉",
-  "🤔", "🙏", "😎", "💀", "✨", "📚", "🚀", "🤝",
+const CHAT_THEMES = [
+  { name: "Electric Blue", color: "#0084FF" },
+  { name: "Crimson", color: "#EF4444" },
+  { name: "Emerald", color: "#10B981" },
+  { name: "Royal Violet", color: "#8B5CF6" },
+  { name: "Sunset Orange", color: "#F97316" },
+  { name: "Slate", color: "#3B82F6" },
 ];
+
+const QUICK_REACT_BAR = ["❤️", "😂", "🔥", "👍", "😮"];
+const DEFAULT_REACT_STORAGE_KEY = "@educhat_default_doubletap_emoji";
 
 function CustomSendSvg() {
   return (
@@ -91,8 +101,8 @@ const formatLastOnline = (ts) => {
   if (!ts) return "Offline";
   const diffMin = Math.floor((Date.now() - ts) / 60000);
   if (diffMin < 2) return "Online";
-  if (diffMin < 60) return `Active ${diffMin}m ago`;
-  return `Active ${Math.floor(diffMin / 60)}h ago`;
+  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
+  return `Last seen ${Math.floor(diffMin / 60)}h ago`;
 };
 
 export default function ChatRoomScreen({ route, navigation, currentUser }) {
@@ -103,10 +113,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState(null);
 
+  // Default double-tap emoji + Full hardcoded emoji picker
+  const [defaultDoubleTapEmoji, setDefaultDoubleTapEmoji] = useState("❤️");
+  const [emojiPickerMode, setEmojiPickerMode] = useState(null); // "REACT" | "DEFAULT_SETTING" | null
+  const [emojiCategoryIdx, setEmojiCategoryIdx] = useState(0);
+
   // Multi-select state
   const [selectedIds, setSelectedIds] = useState([]);
-  const [customEmojiOpen, setCustomEmojiOpen] = useState(false);
-  const [customEmojiInput, setCustomEmojiInput] = useState("");
   const lastTapMap = useRef({});
 
   // Scroll & Jump-to-Latest
@@ -115,13 +128,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const prevMsgCount = useRef(0);
 
-  // Attachment (+) Sheet
-  const [attachOpen, setAttachOpen] = useState(false);
+  // Rotating + Icon & Slide-Up Attachment Drawer
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const attachRotate = useRef(new Animated.Value(0)).current;
+  const attachSlide = useRef(new Animated.Value(0)).current;
 
-  // Chat Info Modal
+  // 3-Dots Quick Settings Sheet & Top-Bar Full Chat Details Modal
+  const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [infoTab, setInfoTab] = useState("MEDIA");
   const [mediaToDelete, setMediaToDelete] = useState(null);
+
+  // Community Comments Sheet
+  const [commentMsg, setCommentMsg] = useState(null);
+  const [commentsList, setCommentsList] = useState([]);
+  const [commentInput, setCommentInput] = useState("");
 
   // Media Editor
   const [editorBase64, setEditorBase64] = useState(null);
@@ -139,13 +160,26 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
   const [pfpModal, setPfpModal] = useState({ visible: false, url: "", name: "" });
 
+  const themeColor = chatMeta?.themeColor || "#0084FF";
+
+  // Community posting permissions: admin or specialAdmins selected during creation
+  const specialPosters = chatMeta?.specialAdmins || [adminId];
   const isCommunityReadOnly =
-    type === "COMMUNITY" && adminId !== currentUser.firebaseUid;
+    type === "COMMUNITY" &&
+    adminId !== currentUser.firebaseUid &&
+    !specialPosters.includes(currentUser.firebaseUid);
+
   const isMultiSelectMode = selectedIds.length > 0;
   const singleSelectedMsg =
     selectedIds.length === 1
       ? messages.find((m) => m.id === selectedIds[0])
       : null;
+
+  useEffect(() => {
+    AsyncStorage.getItem(DEFAULT_REACT_STORAGE_KEY).then((val) => {
+      if (val) setDefaultDoubleTapEmoji(val);
+    });
+  }, []);
 
   useEffect(() => {
     return onSnapshot(doc(db, "chats", chatId), (snap) => {
@@ -196,6 +230,18 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   }, [chatId, isAtBottom]);
 
+  // Listen to comments when a community post's comment sheet is open
+  useEffect(() => {
+    if (!commentMsg) return;
+    const q = query(
+      collection(db, "chats", chatId, "messages", commentMsg.id, "comments"),
+      orderBy("createdAt", "asc")
+    );
+    return onSnapshot(q, (snap) => {
+      setCommentsList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+  }, [chatId, commentMsg?.id]);
+
   useEffect(() => {
     const q = query(
       collection(db, "chats"),
@@ -217,6 +263,50 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       setAllSyllabus(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
   }, []);
+
+  const toggleAttachMenu = () => {
+    const next = !attachMenuOpen;
+    setAttachMenuOpen(next);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Animated.parallel([
+      Animated.timing(attachRotate, {
+        toValue: next ? 1 : 0,
+        duration: 220,
+        useNativeDriver: true,
+      }),
+      Animated.timing(attachSlide, {
+        toValue: next ? 1 : 0,
+        duration: 220,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const closeAttachMenu = () => {
+    setAttachMenuOpen(false);
+    Animated.parallel([
+      Animated.timing(attachRotate, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+      Animated.timing(attachSlide, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const attachSpin = attachRotate.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "45deg"],
+  });
+
+  const attachTranslateY = attachSlide.interpolate({
+    inputRange: [0, 1],
+    outputRange: [24, 0],
+  });
 
   const handleTyping = (val) => {
     setText(val);
@@ -247,11 +337,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     if (
       !text.trim() &&
       !extra.imageUrl &&
+      !extra.imageUrls?.length &&
       !extra.stickerUrl &&
       !extra.inviteChatId &&
       !extra.bookId
     )
       return;
+
     await addDoc(collection(db, "chats", chatId, "messages"), {
       text: extra.caption !== undefined ? extra.caption : text.trim(),
       senderId: currentUser.firebaseUid,
@@ -267,6 +359,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       reactions: {},
       viewLimit: extra.viewLimit || 0,
       viewedBy: {},
+      commentCount: 0,
       pinned: false,
       createdAt: Date.now(),
       ...extra,
@@ -274,6 +367,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
     const preview = extra.stickerUrl
       ? "Sent a sticker"
+      : extra.imageUrls?.length
+      ? `Sent ${extra.imageUrls.length} photos`
       : extra.imageUrl
       ? extra.viewLimit
         ? `Sent a View-${extra.viewLimit}x photo`
@@ -285,6 +380,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     setText("");
     setReplyTo(null);
     setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
+  };
+
+  const postCommunityComment = async () => {
+    if (!commentMsg || !commentInput.trim()) return;
+    await addDoc(
+      collection(db, "chats", chatId, "messages", commentMsg.id, "comments"),
+      {
+        text: commentInput.trim(),
+        senderId: currentUser.firebaseUid,
+        senderName: currentUser.username,
+        senderPhoto: currentUser.photoUrl,
+        createdAt: Date.now(),
+      }
+    );
+    await updateDoc(doc(db, "chats", chatId, "messages", commentMsg.id), {
+      commentCount: increment(1),
+    });
+    setCommentInput("");
   };
 
   const toggleMessageSelection = (msgId) => {
@@ -302,6 +415,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     }
   };
 
+  // Double-tap to ADD default reaction OR REMOVE reaction if already reacted
   const handleBubblePress = async (msg) => {
     if (isMultiSelectMode) {
       toggleMessageSelection(msg.id);
@@ -312,8 +426,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     if (now - prev < 300) {
       lastTapMap.current[msg.id] = 0;
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      const currentEmoji = msg.reactions?.[currentUser.firebaseUid];
-      await applyReaction(msg, currentEmoji === "❤️" ? null : "❤️");
+      const existingReaction = msg.reactions?.[currentUser.firebaseUid];
+      if (existingReaction) {
+        await applyReaction(msg, null); // Double-tap removes existing reaction
+      } else {
+        await applyReaction(msg, defaultDoubleTapEmoji); // Double-tap adds chosen default emoji
+      }
     } else {
       lastTapMap.current[msg.id] = now;
     }
@@ -331,15 +449,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       });
     }
     setSelectedIds([]);
-    setCustomEmojiOpen(false);
-    setCustomEmojiInput("");
+    setEmojiPickerMode(null);
   };
 
-  const openImageInEditor = async (msg) => {
+  const saveDefaultDoubleTapEmoji = async (emoji) => {
+    setDefaultDoubleTapEmoji(emoji);
+    await AsyncStorage.setItem(DEFAULT_REACT_STORAGE_KEY, emoji);
+    setEmojiPickerMode(null);
+  };
+
+  // Clicking image in chat opens Editing Menu automatically
+  const openImageUrlInEditor = async (msg, specificUrl) => {
     if (isMultiSelectMode) {
       toggleMessageSelection(msg.id);
       return;
     }
+    const targetUrl = specificUrl || msg.imageUrl;
+    if (!targetUrl) return;
+
     const views = msg.viewedBy?.[currentUser.firebaseUid] || 0;
     if (msg.viewLimit > 0 && msg.senderId !== currentUser.firebaseUid) {
       if (views >= msg.viewLimit) return;
@@ -349,24 +476,50 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     }
     try {
       const localPath = FileSystem.cacheDirectory + `edit_${Date.now()}.jpg`;
-      const { uri } = await FileSystem.downloadAsync(msg.imageUrl, localPath);
+      const { uri } = await FileSystem.downloadAsync(targetUrl, localPath);
       const b64 = await FileSystem.readAsStringAsync(uri, {
         encoding: FileSystem.EncodingType.Base64,
       });
       setEditorBase64(b64);
     } catch {
-      setPfpModal({ visible: true, url: msg.imageUrl, name: msg.senderName });
+      setPfpModal({ visible: true, url: targetUrl, name: msg.senderName });
     }
   };
 
-  const openMediaPicker = async (useCamera) => {
-    setAttachOpen(false);
-    const fn = useCamera
-      ? ImagePicker.launchCameraAsync
-      : ImagePicker.launchImageLibraryAsync;
-    const res = await fn({
+  // Pick single image for editor OR multiple images to send directly (no borders)
+  const handlePickMultipleImages = async () => {
+    closeAttachMenu();
+    const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.78,
+      allowsMultipleSelection: true,
+      selectionLimit: 10,
+      quality: 0.8,
+    });
+    if (res.canceled || !res.assets?.length) return;
+
+    if (res.assets.length === 1) {
+      const b64 = await FileSystem.readAsStringAsync(res.assets[0].uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      setEditorBase64(b64);
+    } else {
+      const uploadedUrls = [];
+      for (const asset of res.assets) {
+        const u = await uploadImageToHost(asset.uri);
+        uploadedUrls.push(u);
+      }
+      await sendMessage({
+        imageUrls: uploadedUrls,
+        imageUrl: uploadedUrls[0],
+      });
+    }
+  };
+
+  const handleCaptureCamera = async () => {
+    closeAttachMenu();
+    const res = await ImagePicker.launchCameraAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.8,
     });
     if (!res.canceled && res.assets?.[0]?.uri) {
       const b64 = await FileSystem.readAsStringAsync(res.assets[0].uri, {
@@ -388,6 +541,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         await addDoc(collection(db, "chats", targetChat.id, "messages"), {
           text: m.text || "",
           imageUrl: m.imageUrl || null,
+          imageUrls: m.imageUrls || null,
           stickerUrl: m.stickerUrl || null,
           bookId: m.bookId || null,
           bookTitle: m.bookTitle || null,
@@ -425,6 +579,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), {
       [`${field}.${currentUser.firebaseUid}`]: !val,
     });
+  };
+
+  const updateChatTheme = async (hex) => {
+    await updateDoc(doc(db, "chats", chatId), { themeColor: hex });
   };
 
   const addStickerToNewPack = async () => {
@@ -489,10 +647,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     <View style={styles.container}>
       <ChatWallpaperSvg />
 
-      {/* Curved Electric Blue Top Header (Matching Reference Image 1 Right) */}
+      {/* Top Bar: User PFP + Online-Only Dot + Last Seen | Clicking Top Bar -> Chat Details | Clicking 3-Dots -> Quick Settings */}
       {isMultiSelectMode ? (
-        <View style={styles.selectHeader}>
-          <TouchableOpacity onPress={() => setSelectedIds([])} style={{ padding: 6 }}>
+        <View style={[styles.selectHeader, { borderBottomColor: themeColor }]}>
+          <TouchableOpacity
+            onPress={() => setSelectedIds([])}
+            style={{ padding: 6 }}
+          >
             <X color="#FFFFFF" size={22} />
           </TouchableOpacity>
           <Text style={styles.selectCount}>{selectedIds.length} Selected</Text>
@@ -510,23 +671,31 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 <TouchableOpacity
                   onPress={async () => {
                     await updateDoc(
-                      doc(db, "chats", chatId, "messages", singleSelectedMsg.id),
+                      doc(
+                        db,
+                        "chats",
+                        chatId,
+                        "messages",
+                        singleSelectedMsg.id
+                      ),
                       { pinned: !singleSelectedMsg.pinned }
                     );
                     setSelectedIds([]);
                   }}
                 >
-                  <Pin color="#0084FF" size={20} />
+                  <Pin color={themeColor} size={20} />
                 </TouchableOpacity>
               </>
             )}
             <TouchableOpacity
               onPress={() => {
-                const msgs = messages.filter((m) => selectedIds.includes(m.id));
+                const msgs = messages.filter((m) =>
+                  selectedIds.includes(m.id)
+                );
                 setForwardMessages(msgs);
               }}
             >
-              <Forward color="#0084FF" size={21} />
+              <Forward color={themeColor} size={21} />
             </TouchableOpacity>
             <TouchableOpacity onPress={deleteSelectedMessages}>
               <Trash2 color="#EF4444" size={21} />
@@ -534,7 +703,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </View>
         </View>
       ) : (
-        <View style={styles.curvedHeader}>
+        <View style={[styles.curvedHeader, { backgroundColor: themeColor }]}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={styles.headerIconBtn}
@@ -542,29 +711,37 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             <ArrowLeft color="#FFFFFF" size={22} />
           </TouchableOpacity>
 
+          {/* Clicking Top Bar Opens Chat Details & Media Screen */}
           <TouchableOpacity
-            style={styles.headerCenter}
+            style={styles.headerProfileTap}
             onPress={() => setInfoOpen(true)}
           >
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {title}
-            </Text>
-            <View style={styles.statusPillRow}>
-              <View
-                style={[
-                  styles.statusDot,
-                  { backgroundColor: isOnlineNow ? "#22C55E" : "#93C5FD" },
-                ]}
+            <View style={{ position: "relative" }}>
+              <Image
+                source={
+                  otherPhoto
+                    ? { uri: otherPhoto }
+                    : require("../../assets/icon.png")
+                }
+                style={styles.headerPfp}
               />
+              {isOnlineNow && <View style={styles.headerOnlineDot} />}
+            </View>
+
+            <View style={{ flex: 1 }}>
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {title}
+              </Text>
               <Text style={styles.headerSub} numberOfLines={1}>
                 {statusText}
               </Text>
             </View>
           </TouchableOpacity>
 
+          {/* Clicking 3-Dots Opens Quick Settings Menu (Pin, Mute, Theme, Default Reaction) */}
           <TouchableOpacity
             style={styles.headerIconBtn}
-            onPress={() => setInfoOpen(true)}
+            onPress={() => setDotsMenuOpen(true)}
           >
             <MoreHorizontal color="#FFFFFF" size={22} />
           </TouchableOpacity>
@@ -574,7 +751,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Quick Reaction Bar */}
       {singleSelectedMsg && (
         <View style={styles.quickReactBar}>
-          {DEFAULT_REACTIONS.map((emoji) => (
+          {QUICK_REACT_BAR.map((emoji) => (
             <TouchableOpacity
               key={emoji}
               style={styles.reactChip}
@@ -584,8 +761,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </TouchableOpacity>
           ))}
           <TouchableOpacity
-            style={styles.plusReactBtn}
-            onPress={() => setCustomEmojiOpen(true)}
+            style={[styles.plusReactBtn, { backgroundColor: themeColor }]}
+            onPress={() => setEmojiPickerMode("REACT")}
           >
             <Plus color="#FFFFFF" size={18} />
           </TouchableOpacity>
@@ -602,7 +779,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           {linkedSyllabusItems.map((item) => (
             <TouchableOpacity
               key={item.id}
-              style={styles.syllabusPill}
+              style={[styles.syllabusPill, { borderColor: themeColor }]}
               onPress={() =>
                 navigation.navigate("MainTabs", {
                   screen: "Syllabus",
@@ -610,7 +787,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 })
               }
             >
-              <BookOpen color="#0084FF" size={14} />
+              <BookOpen color={themeColor} size={14} />
               <Text style={styles.syllabusPillText}>{item.title}</Text>
             </TouchableOpacity>
           ))}
@@ -620,7 +797,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Pinned Banner */}
       {pinnedMessages.length > 0 && (
         <View style={styles.pinnedBar}>
-          <Pin color="#0084FF" size={14} />
+          <Pin color={themeColor} size={14} />
           <Text style={styles.pinnedText} numberOfLines={1}>
             Pinned: {pinnedMessages[pinnedMessages.length - 1].text || "Media"}
           </Text>
@@ -653,11 +830,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           const isExpired =
             item.viewLimit > 0 && !isMe && myViews >= item.viewLimit;
 
+          const multiImgs =
+            item.imageUrls && item.imageUrls.length > 1 ? item.imageUrls : null;
+
           return (
             <Swipeable
               renderLeftActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Reply color="#0084FF" size={20} />
+                  <Reply color={themeColor} size={20} />
                 </View>
               )}
               onSwipeableLeftOpen={() => {
@@ -666,7 +846,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
               renderRightActions={() => (
                 <View style={styles.swipeIcon}>
-                  <Forward color="#0084FF" size={20} />
+                  <Forward color={themeColor} size={20} />
                 </View>
               )}
               onSwipeableRightOpen={() => {
@@ -674,8 +854,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 setForwardMessages([item]);
               }}
             >
-              <View style={{ marginBottom: 12 }}>
-                {/* Timestamp above bubble matching Reference Image 1 */}
+              <View style={{ marginBottom: 14 }}>
                 <Text
                   style={[
                     styles.bubbleTimeLabel,
@@ -686,7 +865,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 </Text>
 
                 <TouchableOpacity
-                  activeOpacity={0.9}
+                  activeOpacity={0.92}
                   onPress={() => handleBubblePress(item)}
                   onLongPress={() => toggleMessageSelection(item.id)}
                   style={[
@@ -699,7 +878,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     <View
                       style={[
                         styles.rowCheck,
-                        isSelected && styles.rowCheckActive,
+                        isSelected && {
+                          backgroundColor: themeColor,
+                          borderColor: themeColor,
+                        },
                       ]}
                     >
                       {isSelected && <Check color="#FFFFFF" size={12} />}
@@ -716,7 +898,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                           name: item.senderName,
                         })
                       }
-                      style={{ position: "relative" }}
                     >
                       <Image
                         source={
@@ -726,141 +907,219 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         }
                         style={styles.msgAvatar}
                       />
-                      <View style={styles.msgAvatarBadge}>
-                        <Check color="#FFFFFF" size={7} strokeWidth={3} />
-                      </View>
                     </TouchableOpacity>
                   )}
 
-                  <View
-                    style={[
-                      styles.bubble,
-                      isMe ? styles.myBubble : styles.otherBubble,
-                      item.stickerUrl && {
-                        backgroundColor: "transparent",
-                        borderWidth: 0,
-                        padding: 2,
-                      },
-                    ]}
-                  >
-                    {item.forwarded && (
-                      <Text style={styles.forwardedLabel}>Forwarded</Text>
-                    )}
-                    {!isMe && type !== "DIRECT" && (
-                      <Text style={styles.senderName}>{item.senderName}</Text>
-                    )}
-
-                    {item.replyTo && (
-                      <View style={styles.replyPreview}>
-                        <Text style={styles.replyAuthor}>
-                          {item.replyTo.senderName}
-                        </Text>
-                        <Text style={styles.replyBody} numberOfLines={1}>
-                          {item.replyTo.text}
-                        </Text>
-                      </View>
-                    )}
-
-                    {item.stickerUrl && (
-                      <Image
-                        source={{ uri: item.stickerUrl }}
-                        style={styles.stickerImg}
-                      />
-                    )}
-
-                    {item.bookId && (
-                      <TouchableOpacity
-                        style={styles.bookBubbleCard}
-                        onLongPress={() => toggleMessageSelection(item.id)}
-                        onPress={() => {
-                          if (isMultiSelectMode)
-                            return toggleMessageSelection(item.id);
-                          navigation.navigate("MainTabs", {
-                            screen: "Syllabus",
-                            params: { openItemId: item.bookId },
-                          });
-                        }}
-                      >
-                        <Image
-                          source={{ uri: item.bookCover || item.imageUrl }}
-                          style={styles.bookBubbleCover}
-                        />
-                        <View style={styles.bookBubbleFooter}>
-                          <View style={{ flex: 1 }}>
-                            <Text
-                              style={styles.bookBubbleTitle}
-                              numberOfLines={1}
-                            >
-                              {item.bookTitle}
-                            </Text>
-                            <Text style={styles.bookBubbleSub}>
-                              Tap to read book
-                            </Text>
-                          </View>
-                          <TouchableOpacity
-                            onPress={() => toggleBookmark(item.bookId)}
-                            style={{ padding: 6 }}
-                          >
-                            <Bookmark
-                              color="#0084FF"
-                              fill={
-                                bookmarks.includes(item.bookId)
-                                  ? "#0084FF"
-                                  : "none"
-                              }
-                              size={18}
-                            />
-                          </TouchableOpacity>
-                        </View>
-                      </TouchableOpacity>
-                    )}
-
-                    {item.imageUrl &&
-                      !item.bookId &&
-                      (item.viewLimit > 0 ? (
-                        <TouchableOpacity
-                          style={[
-                            styles.ephemeralCard,
-                            isExpired && { opacity: 0.45 },
-                          ]}
-                          onLongPress={() => toggleMessageSelection(item.id)}
-                          onPress={() => openImageInEditor(item)}
-                          disabled={isExpired}
+                  <View style={{ maxWidth: "78%" }}>
+                    <View
+                      style={[
+                        styles.bubble,
+                        isMe
+                          ? [styles.myBubble, { backgroundColor: themeColor }]
+                          : styles.otherBubble,
+                        item.stickerUrl && {
+                          backgroundColor: "transparent",
+                          borderWidth: 0,
+                          padding: 2,
+                        },
+                        (multiImgs || (item.imageUrl && !item.text && !item.viewLimit && !item.bookId)) && {
+                          padding: 0,
+                          overflow: "hidden",
+                          borderWidth: 0,
+                          backgroundColor: "transparent",
+                        },
+                      ]}
+                    >
+                      {item.forwarded && (
+                        <Text style={styles.forwardedLabel}>Forwarded</Text>
+                      )}
+                      {!isMe && type !== "DIRECT" && (
+                        <Text
+                          style={[styles.senderName, { color: themeColor }]}
                         >
-                          <Eye color="#0084FF" size={18} />
-                          <Text style={styles.ephemeralText}>
-                            {isExpired
-                              ? "Opened"
-                              : `View ${
-                                  item.viewLimit === 1 ? "Once" : "Twice"
-                                } Photo (${Math.max(
-                                  0,
-                                  item.viewLimit - myViews
-                                )} left)`}
+                          {item.senderName}
+                        </Text>
+                      )}
+
+                      {item.replyTo && (
+                        <View style={styles.replyPreview}>
+                          <Text style={styles.replyAuthor}>
+                            {item.replyTo.senderName}
                           </Text>
-                        </TouchableOpacity>
-                      ) : (
+                          <Text style={styles.replyBody} numberOfLines={1}>
+                            {item.replyTo.text}
+                          </Text>
+                        </View>
+                      )}
+
+                      {item.stickerUrl && (
+                        <Image
+                          source={{ uri: item.stickerUrl }}
+                          style={styles.stickerImg}
+                        />
+                      )}
+
+                      {item.bookId && (
                         <TouchableOpacity
+                          style={styles.bookBubbleCard}
                           onLongPress={() => toggleMessageSelection(item.id)}
-                          onPress={() => openImageInEditor(item)}
+                          onPress={() => {
+                            if (isMultiSelectMode)
+                              return toggleMessageSelection(item.id);
+                            navigation.navigate("MainTabs", {
+                              screen: "Syllabus",
+                              params: { openItemId: item.bookId },
+                            });
+                          }}
                         >
                           <Image
-                            source={{ uri: item.imageUrl }}
-                            style={styles.instaMediaImg}
+                            source={{ uri: item.bookCover || item.imageUrl }}
+                            style={styles.bookBubbleCover}
                           />
+                          <View style={styles.bookBubbleFooter}>
+                            <View style={{ flex: 1 }}>
+                              <Text
+                                style={styles.bookBubbleTitle}
+                                numberOfLines={1}
+                              >
+                                {item.bookTitle}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.bookBubbleSub,
+                                  { color: themeColor },
+                                ]}
+                              >
+                                Tap to read book
+                              </Text>
+                            </View>
+                            <TouchableOpacity
+                              onPress={() => toggleBookmark(item.bookId)}
+                              style={{ padding: 6 }}
+                            >
+                              <Bookmark
+                                color={themeColor}
+                                fill={
+                                  bookmarks.includes(item.bookId)
+                                    ? themeColor
+                                    : "none"
+                                }
+                                size={18}
+                              />
+                            </TouchableOpacity>
+                          </View>
                         </TouchableOpacity>
-                      ))}
+                      )}
 
-                    {item.text ? (
-                      <Text style={styles.msgText}>{item.text}</Text>
-                    ) : null}
+                      {/* Multiple Borderless Images Grid */}
+                      {multiImgs ? (
+                        <View style={styles.multiImgGrid}>
+                          {multiImgs.map((u, idx) => (
+                            <TouchableOpacity
+                              key={idx}
+                              style={styles.multiImgCell}
+                              onLongPress={() =>
+                                toggleMessageSelection(item.id)
+                              }
+                              onPress={() => openImageUrlInEditor(item, u)}
+                            >
+                              <Image
+                                source={{ uri: u }}
+                                style={styles.borderlessImg}
+                              />
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      ) : (
+                        item.imageUrl &&
+                        !item.bookId &&
+                        (item.viewLimit > 0 ? (
+                          /* Instagram-Style View Once / View Twice Capsule UI */
+                          <TouchableOpacity
+                            style={[
+                              styles.instaViewOnceCapsule,
+                              isExpired && { opacity: 0.45 },
+                            ]}
+                            onLongPress={() => toggleMessageSelection(item.id)}
+                            onPress={() =>
+                              openImageUrlInEditor(item, item.imageUrl)
+                            }
+                            disabled={isExpired}
+                          >
+                            <View
+                              style={[
+                                styles.viewOnceDashedCircle,
+                                {
+                                  borderColor: isExpired
+                                    ? "#64748B"
+                                    : "#FFFFFF",
+                                },
+                              ]}
+                            >
+                              <Text style={styles.viewOnceDigit}>
+                                {isExpired ? "✓" : item.viewLimit}
+                              </Text>
+                            </View>
+                            <Text style={styles.viewOnceLabel}>
+                              {isExpired
+                                ? "Opened"
+                                : item.viewLimit === 1
+                                ? "View photo"
+                                : `View photo (${Math.max(
+                                    0,
+                                    item.viewLimit - myViews
+                                  )} left)`}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          /* Single Borderless Image (Click opens Editor automatically) */
+                          <TouchableOpacity
+                            onLongPress={() => toggleMessageSelection(item.id)}
+                            onPress={() =>
+                              openImageUrlInEditor(item, item.imageUrl)
+                            }
+                          >
+                            <Image
+                              source={{ uri: item.imageUrl }}
+                              style={styles.instaMediaImg}
+                            />
+                          </TouchableOpacity>
+                        ))
+                      )}
 
+                      {item.text ? (
+                        <Text style={styles.msgText}>{item.text}</Text>
+                      ) : null}
+
+                      {/* Community Comment Button on Broadcast Messages */}
+                      {type === "COMMUNITY" && (
+                        <TouchableOpacity
+                          style={styles.commentTriggerRow}
+                          onPress={() => setCommentMsg(item)}
+                        >
+                          <MessageSquare color="#93C5FD" size={14} />
+                          <Text style={styles.commentTriggerText}>
+                            {item.commentCount || 0} Comments
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    {/* Instagram-Style Overlapping Reaction Bubble */}
                     {reactionValues.length > 0 && (
-                      <View style={styles.reactionPill}>
-                        <Text style={{ fontSize: 12 }}>
+                      <TouchableOpacity
+                        onPress={() => applyReaction(item, null)}
+                        style={[
+                          styles.instaReactionBubble,
+                          isMe
+                            ? { alignSelf: "flex-end", marginRight: 8 }
+                            : { alignSelf: "flex-start", marginLeft: 8 },
+                        ]}
+                      >
+                        <Text style={{ fontSize: 13 }}>
                           {reactionValues.slice(0, 5).join(" ")}
                         </Text>
-                      </View>
+                      </TouchableOpacity>
                     )}
                   </View>
                 </TouchableOpacity>
@@ -877,21 +1136,23 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Jump-to-Latest Down Arrow */}
       {(!isAtBottom || hasNewBelow) && (
         <TouchableOpacity
-          style={styles.jumpDownBtn}
+          style={[styles.jumpDownBtn, { borderColor: themeColor }]}
           onPress={() => {
             flatListRef.current?.scrollToEnd({ animated: true });
             setHasNewBelow(false);
           }}
         >
           <ChevronDown color="#FFFFFF" size={22} />
-          {hasNewBelow && <View style={styles.newDot} />}
+          {hasNewBelow && (
+            <View style={[styles.newDot, { backgroundColor: themeColor }]} />
+          )}
         </TouchableOpacity>
       )}
 
       {/* Reply Bar */}
       {replyTo && (
         <View style={styles.replyingBar}>
-          <Text style={{ color: "#0084FF", fontSize: 12 }} numberOfLines={1}>
+          <Text style={{ color: themeColor, fontSize: 12 }} numberOfLines={1}>
             Replying to {replyTo.senderName}: {replyTo.text || "Media"}
           </Text>
           <TouchableOpacity onPress={() => setReplyTo(null)}>
@@ -900,20 +1161,75 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Bottom Input Bar Matching Reference Image 1 (+ | Type Message + Smiley | Circular Blue Button) */}
+      {/* Slide-Up Options Floating Above Rotating + Icon */}
+      {attachMenuOpen && !isCommunityReadOnly && (
+        <Animated.View
+          style={[
+            styles.slideUpAttachMenu,
+            {
+              opacity: attachSlide,
+              transform: [{ translateY: attachTranslateY }],
+            },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.attachOptionRow}
+            onPress={handleCaptureCamera}
+          >
+            <Camera color={themeColor} size={18} />
+            <Text style={styles.attachOptionText}>Camera</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.attachOptionRow}
+            onPress={handlePickMultipleImages}
+          >
+            <ImageIcon color={themeColor} size={18} />
+            <Text style={styles.attachOptionText}>Gallery (Multi-Photo)</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.attachOptionRow}
+            onPress={() => {
+              closeAttachMenu();
+              setStickerSheetOpen(true);
+            }}
+          >
+            <Smile color={themeColor} size={18} />
+            <Text style={styles.attachOptionText}>Stickers</Text>
+          </TouchableOpacity>
+
+          {type === "COMMUNITY" && (
+            <TouchableOpacity
+              style={[styles.attachOptionRow, { borderBottomWidth: 0 }]}
+              onPress={() => {
+                closeAttachMenu();
+                setSyllabusLinkSheet(true);
+              }}
+            >
+              <Link2 color={themeColor} size={18} />
+              <Text style={styles.attachOptionText}>Link Syllabus</Text>
+            </TouchableOpacity>
+          )}
+        </Animated.View>
+      )}
+
+      {/* Bottom Input Bar with Rotating + Icon */}
       {isCommunityReadOnly ? (
         <View style={styles.readOnlyBar}>
-          <Text style={{ color: "#64748B", fontSize: 12 }}>
-            Only Community Admins can post • Swipe left to forward
+          <Text style={{ color: "#94A3B8", fontSize: 12 }}>
+            Only selected creators can post • Tap Comments on any post to reply
           </Text>
         </View>
       ) : (
         <View style={styles.inputRow}>
           <TouchableOpacity
             style={styles.plusCircleBtn}
-            onPress={() => setAttachOpen(true)}
+            onPress={toggleAttachMenu}
           >
-            <Plus color="#FFFFFF" size={20} />
+            <Animated.View style={{ transform: [{ rotate: attachSpin }] }}>
+              <Plus color="#FFFFFF" size={20} />
+            </Animated.View>
           </TouchableOpacity>
 
           <View style={styles.pillInputWrap}>
@@ -933,7 +1249,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           </View>
 
           <TouchableOpacity
-            style={styles.sendBtn}
+            style={[styles.sendBtn, { backgroundColor: themeColor }]}
             onPress={() => sendMessage()}
           >
             <CustomSendSvg />
@@ -941,252 +1257,399 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Attachment (+) Half-Sheet */}
+      {/* 3-Dots Quick Chat Settings Sheet */}
       <HalfBottomSheet
-        visible={attachOpen}
-        onClose={() => setAttachOpen(false)}
-        title="Share Attachment"
+        visible={dotsMenuOpen}
+        onClose={() => setDotsMenuOpen(false)}
+        title="Quick Chat Settings"
       >
-        <TouchableOpacity
-          style={styles.sheetRow}
-          onPress={() => openMediaPicker(true)}
-        >
-          <Camera color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>Take Photo & Edit</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.sheetRow}
-          onPress={() => openMediaPicker(false)}
-        >
-          <ImageIcon color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>Choose Image from Gallery</Text>
-        </TouchableOpacity>
         <TouchableOpacity
           style={styles.sheetRow}
           onPress={() => {
-            setAttachOpen(false);
-            setStickerSheetOpen(true);
+            toggleChatFlag("pinnedBy");
+            setDotsMenuOpen(false);
           }}
         >
-          <Smile color="#0084FF" size={20} />
-          <Text style={styles.sheetRowText}>Public Stickers</Text>
+          <Pin color={themeColor} size={20} />
+          <Text style={styles.sheetRowText}>
+            {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
+              ? "Unpin Chat"
+              : "Pin Chat"}
+          </Text>
         </TouchableOpacity>
-        {type === "COMMUNITY" && adminId === currentUser.firebaseUid && (
-          <TouchableOpacity
-            style={styles.sheetRow}
-            onPress={() => {
-              setAttachOpen(false);
-              setSyllabusLinkSheet(true);
-            }}
-          >
-            <Link2 color="#0084FF" size={20} />
-            <Text style={styles.sheetRowText}>Link Syllabus Book</Text>
-          </TouchableOpacity>
-        )}
+
+        <TouchableOpacity
+          style={styles.sheetRow}
+          onPress={() => {
+            toggleChatFlag("mutedBy");
+            setDotsMenuOpen(false);
+          }}
+        >
+          <BellOff color={themeColor} size={20} />
+          <Text style={styles.sheetRowText}>
+            {chatMeta?.mutedBy?.[currentUser.firebaseUid]
+              ? "Unmute Messages"
+              : "Mute Messages"}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.sheetRow}
+          onPress={() => {
+            toggleChatFlag("generalBy");
+            setDotsMenuOpen(false);
+          }}
+        >
+          <FolderInput color={themeColor} size={20} />
+          <Text style={styles.sheetRowText}>
+            {chatMeta?.generalBy?.[currentUser.firebaseUid]
+              ? "Move to Primary"
+              : "Move to General"}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.sheetRow}
+          onPress={() => {
+            setDotsMenuOpen(false);
+            setEmojiPickerMode("DEFAULT_SETTING");
+          }}
+        >
+          <Text style={{ fontSize: 20 }}>{defaultDoubleTapEmoji}</Text>
+          <Text style={styles.sheetRowText}>
+            Change Double-Tap Reaction Emoji
+          </Text>
+        </TouchableOpacity>
       </HalfBottomSheet>
 
-      {/* Custom Reaction Emoji Picker */}
+      {/* Hardcoded Full Emoji Picker (For Reactions OR Setting Default Double-Tap Emoji) */}
       <HalfBottomSheet
-        visible={customEmojiOpen}
-        onClose={() => setCustomEmojiOpen(false)}
-        title="Choose Reaction Emoji"
+        visible={!!emojiPickerMode}
+        onClose={() => setEmojiPickerMode(null)}
+        title={
+          emojiPickerMode === "DEFAULT_SETTING"
+            ? "Choose Default Double-Tap Emoji"
+            : "Choose Reaction Emoji"
+        }
       >
-        <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
-          <TextInput
-            style={[styles.packInput, { flex: 1 }]}
-            placeholder="Or type any emoji..."
-            placeholderTextColor="#64748B"
-            value={customEmojiInput}
-            onChangeText={setCustomEmojiInput}
-          />
-          <TouchableOpacity
-            style={styles.emojiSendBtn}
-            onPress={() =>
-              customEmojiInput.trim() &&
-              applyReaction(singleSelectedMsg, customEmojiInput.trim())
-            }
-          >
-            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>React</Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-          {EXTRA_EMOJIS.map((em) => (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ maxHeight: 38, marginBottom: 10 }}
+        >
+          {EMOJI_CATEGORIES.map((cat, idx) => (
             <TouchableOpacity
-              key={em}
-              style={styles.emojiGridCell}
-              onPress={() => applyReaction(singleSelectedMsg, em)}
+              key={cat.title}
+              style={[
+                styles.catPill,
+                emojiCategoryIdx === idx && {
+                  backgroundColor: themeColor,
+                  borderColor: themeColor,
+                },
+              ]}
+              onPress={() => setEmojiCategoryIdx(idx)}
             >
-              <Text style={{ fontSize: 26 }}>{em}</Text>
+              <Text
+                style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}
+              >
+                {cat.title}
+              </Text>
             </TouchableOpacity>
           ))}
+        </ScrollView>
+
+        <ScrollView>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {(EMOJI_CATEGORIES[emojiCategoryIdx]?.emojis || []).map((em, i) => (
+              <TouchableOpacity
+                key={`${em}_${i}`}
+                style={styles.emojiGridCell}
+                onPress={() => {
+                  if (emojiPickerMode === "DEFAULT_SETTING") {
+                    saveDefaultDoubleTapEmoji(em);
+                  } else {
+                    applyReaction(singleSelectedMsg, em);
+                  }
+                }}
+              >
+                <Text style={{ fontSize: 25 }}>{em}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </ScrollView>
+      </HalfBottomSheet>
+
+      {/* Community Comments Half-Sheet */}
+      <HalfBottomSheet
+        visible={!!commentMsg}
+        onClose={() => setCommentMsg(null)}
+        title={`Comments (${commentsList.length})`}
+      >
+        <FlatList
+          data={commentsList}
+          keyExtractor={(c) => c.id}
+          contentContainerStyle={{ paddingBottom: 60 }}
+          renderItem={({ item }) => (
+            <View style={styles.commentRow}>
+              <Image
+                source={{ uri: item.senderPhoto }}
+                style={styles.commentAvatar}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.commentAuthor}>{item.senderName}</Text>
+                <Text style={styles.commentBody}>{item.text}</Text>
+              </View>
+            </View>
+          )}
+        />
+        <View style={styles.commentInputBar}>
+          <TextInput
+            style={styles.commentField}
+            placeholder="Write a comment..."
+            placeholderTextColor="#64748B"
+            value={commentInput}
+            onChangeText={setCommentInput}
+          />
+          <TouchableOpacity
+            style={[styles.commentPostBtn, { backgroundColor: themeColor }]}
+            onPress={postCommunityComment}
+          >
+            <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 13 }}>
+              Post
+            </Text>
+          </TouchableOpacity>
         </View>
       </HalfBottomSheet>
 
-      {/* Chat Details Screen */}
+      {/* Top-Bar Click: Curved Theme Card Chat Details + Custom Themes + Shared Media/Links/Books */}
       <Modal
         visible={infoOpen}
         animationType="slide"
         onRequestClose={() => setInfoOpen(false)}
       >
         <View style={styles.infoContainer}>
-          <View style={styles.infoHeader}>
-            <TouchableOpacity
-              onPress={() => setInfoOpen(false)}
-              style={{ padding: 6 }}
+          <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
+            {/* Curved Rounded-Corner Theme Hero Card */}
+            <View
+              style={[
+                styles.infoCurvedHero,
+                { backgroundColor: themeColor },
+              ]}
             >
-              <ArrowLeft color="#FFFFFF" size={22} />
-            </TouchableOpacity>
-            <Text style={styles.infoHeaderTitle}>Chat Details</Text>
-          </View>
+              <View style={styles.infoTopNav}>
+                <TouchableOpacity
+                  onPress={() => setInfoOpen(false)}
+                  style={{ padding: 6 }}
+                >
+                  <ArrowLeft color="#FFFFFF" size={22} />
+                </TouchableOpacity>
+                <Text style={styles.infoHeaderTitle}>Chat Settings & Media</Text>
+              </View>
 
-          <ScrollView contentContainerStyle={{ alignItems: "center", padding: 20 }}>
-            <TouchableOpacity
-              onPress={() =>
-                otherPhoto &&
-                setPfpModal({ visible: true, url: otherPhoto, name: title })
-              }
-            >
-              <Image
-                source={
-                  otherPhoto
-                    ? { uri: otherPhoto }
-                    : require("../../assets/icon.png")
-                }
-                style={styles.bigPfp}
-              />
-            </TouchableOpacity>
-            <Text style={styles.infoName}>{title}</Text>
-            <Text style={styles.infoSub}>{statusText}</Text>
-
-            <View style={styles.settingsRow}>
-              <TouchableOpacity
-                style={styles.settingChip}
-                onPress={() => toggleChatFlag("mutedBy")}
-              >
-                <BellOff color="#0084FF" size={18} />
-                <Text style={styles.settingChipText}>
-                  {chatMeta?.mutedBy?.[currentUser.firebaseUid]
-                    ? "Unmute"
-                    : "Mute"}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.settingChip}
-                onPress={() => toggleChatFlag("generalBy")}
-              >
-                <FolderInput color="#0084FF" size={18} />
-                <Text style={styles.settingChipText}>
-                  {chatMeta?.generalBy?.[currentUser.firebaseUid]
-                    ? "Primary"
-                    : "General"}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.settingChip}
-                onPress={() => toggleChatFlag("pinnedBy")}
-              >
-                <Pin color="#0084FF" size={18} />
-                <Text style={styles.settingChipText}>
-                  {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
-                    ? "Unpin"
-                    : "Pin"}
-                </Text>
-              </TouchableOpacity>
+              <View style={{ alignItems: "center", marginTop: 6 }}>
+                <TouchableOpacity
+                  onPress={() =>
+                    otherPhoto &&
+                    setPfpModal({
+                      visible: true,
+                      url: otherPhoto,
+                      name: title,
+                    })
+                  }
+                >
+                  <Image
+                    source={
+                      otherPhoto
+                        ? { uri: otherPhoto }
+                        : require("../../assets/icon.png")
+                    }
+                    style={styles.bigPfp}
+                  />
+                </TouchableOpacity>
+                <Text style={styles.infoName}>{title}</Text>
+                <Text style={styles.infoSub}>{statusText}</Text>
+                {chatMeta?.description ? (
+                  <Text style={styles.infoDesc}>{chatMeta.description}</Text>
+                ) : null}
+              </View>
             </View>
 
-            <View style={styles.sharedTabs}>
-              {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
-                <TouchableOpacity
-                  key={tab}
-                  style={[
-                    styles.sharedTabBtn,
-                    infoTab === tab && styles.sharedTabActive,
-                  ]}
-                  onPress={() => setInfoTab(tab)}
-                >
-                  <Text
+            <View style={{ paddingHorizontal: 18, paddingTop: 18 }}>
+              {/* Custom Chat Themes Picker */}
+              <Text style={styles.settingGroupLabel}>CUSTOM CHAT THEME</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 18 }}
+              >
+                {CHAT_THEMES.map((th) => (
+                  <TouchableOpacity
+                    key={th.color}
                     style={[
-                      styles.sharedTabText,
-                      infoTab === tab && { color: "#FFFFFF" },
+                      styles.themeSwatchPill,
+                      themeColor === th.color && { borderColor: "#FFFFFF" },
                     ]}
+                    onPress={() => updateChatTheme(th.color)}
                   >
-                    {tab}
+                    <View
+                      style={[
+                        styles.themeDot,
+                        { backgroundColor: th.color },
+                      ]}
+                    />
+                    <Text
+                      style={{
+                        color: "#FFFFFF",
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {th.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              {/* Quick Settings Row */}
+              <View style={styles.settingsRow}>
+                <TouchableOpacity
+                  style={styles.settingChip}
+                  onPress={() => toggleChatFlag("mutedBy")}
+                >
+                  <BellOff color={themeColor} size={18} />
+                  <Text style={styles.settingChipText}>
+                    {chatMeta?.mutedBy?.[currentUser.firebaseUid]
+                      ? "Unmute"
+                      : "Mute"}
                   </Text>
                 </TouchableOpacity>
-              ))}
-            </View>
-
-            {infoTab === "MEDIA" && (
-              <View style={styles.mediaGrid}>
-                {sharedMedia.map((m) => (
-                  <View key={m.id} style={styles.mediaTile}>
-                    <TouchableOpacity
-                      style={{ flex: 1 }}
-                      onPress={() => {
-                        setInfoOpen(false);
-                        openImageInEditor(m);
-                      }}
-                    >
-                      <Image
-                        source={{ uri: m.imageUrl }}
-                        style={{ width: "100%", height: "100%" }}
-                      />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.tileDeleteBtn}
-                      onPress={() => setMediaToDelete(m)}
-                    >
-                      <Trash2 color="#FFFFFF" size={13} />
-                    </TouchableOpacity>
-                  </View>
-                ))}
+                <TouchableOpacity
+                  style={styles.settingChip}
+                  onPress={() => toggleChatFlag("generalBy")}
+                >
+                  <FolderInput color={themeColor} size={18} />
+                  <Text style={styles.settingChipText}>
+                    {chatMeta?.generalBy?.[currentUser.firebaseUid]
+                      ? "Primary"
+                      : "General"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.settingChip}
+                  onPress={() => toggleChatFlag("pinnedBy")}
+                >
+                  <Pin color={themeColor} size={18} />
+                  <Text style={styles.settingChipText}>
+                    {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
+                      ? "Unpin"
+                      : "Pin"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.settingChip}
+                  onPress={() => setEmojiPickerMode("DEFAULT_SETTING")}
+                >
+                  <Text style={{ fontSize: 16 }}>
+                    {defaultDoubleTapEmoji}
+                  </Text>
+                  <Text style={styles.settingChipText}>Tap React</Text>
+                </TouchableOpacity>
               </View>
-            )}
 
-            {infoTab === "LINKS" && (
-              <View style={{ width: "100%" }}>
-                {sharedLinks.map((m) => (
-                  <View key={m.id} style={styles.linkCard}>
-                    <Text style={{ color: "#0084FF", fontSize: 13 }}>
-                      {m.text}
+              {/* Shared Media / Links / Books Tabs */}
+              <View style={styles.sharedTabs}>
+                {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
+                  <TouchableOpacity
+                    key={tab}
+                    style={[
+                      styles.sharedTabBtn,
+                      infoTab === tab && { backgroundColor: themeColor },
+                    ]}
+                    onPress={() => setInfoTab(tab)}
+                  >
+                    <Text
+                      style={[
+                        styles.sharedTabText,
+                        infoTab === tab && { color: "#FFFFFF" },
+                      ]}
+                    >
+                      {tab}
                     </Text>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </View>
-            )}
 
-            {infoTab === "BOOKS" && (
-              <View style={{ width: "100%", gap: 10 }}>
-                {sharedBooks.map((m) => (
-                  <View key={m.id} style={styles.sharedBookRow}>
-                    <TouchableOpacity
-                      style={{ flex: 1 }}
-                      onPress={() => {
-                        setInfoOpen(false);
-                        navigation.navigate("MainTabs", {
-                          screen: "Syllabus",
-                          params: { openItemId: m.bookId },
-                        });
-                      }}
-                    >
-                      <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
-                        {m.bookTitle}
+              {infoTab === "MEDIA" && (
+                <View style={styles.mediaGrid}>
+                  {sharedMedia.map((m) => (
+                    <View key={m.id} style={styles.mediaTile}>
+                      <TouchableOpacity
+                        style={{ flex: 1 }}
+                        onPress={() => {
+                          setInfoOpen(false);
+                          openImageUrlInEditor(m, m.imageUrl);
+                        }}
+                      >
+                        <Image
+                          source={{ uri: m.imageUrl }}
+                          style={{ width: "100%", height: "100%" }}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.tileDeleteBtn}
+                        onPress={() => setMediaToDelete(m)}
+                      >
+                        <Trash2 color="#FFFFFF" size={13} />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {infoTab === "LINKS" && (
+                <View style={{ width: "100%" }}>
+                  {sharedLinks.map((m) => (
+                    <View key={m.id} style={styles.linkCard}>
+                      <Text style={{ color: themeColor, fontSize: 13 }}>
+                        {m.text}
                       </Text>
-                      <Text style={{ color: "#0084FF", fontSize: 12 }}>
-                        Tap to open book
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={{ padding: 8 }}
-                      onPress={() => setMediaToDelete(m)}
-                    >
-                      <Trash2 color="#EF4444" size={18} />
-                    </TouchableOpacity>
-                  </View>
-                ))}
-              </View>
-            )}
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {infoTab === "BOOKS" && (
+                <View style={{ width: "100%", gap: 10 }}>
+                  {sharedBooks.map((m) => (
+                    <View key={m.id} style={styles.sharedBookRow}>
+                      <TouchableOpacity
+                        style={{ flex: 1 }}
+                        onPress={() => {
+                          setInfoOpen(false);
+                          navigation.navigate("MainTabs", {
+                            screen: "Syllabus",
+                            params: { openItemId: m.bookId },
+                          });
+                        }}
+                      >
+                        <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
+                          {m.bookTitle}
+                        </Text>
+                        <Text style={{ color: themeColor, fontSize: 12 }}>
+                          Tap to open book
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={{ padding: 8 }}
+                        onPress={() => setMediaToDelete(m)}
+                      >
+                        <Trash2 color="#EF4444" size={18} />
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
           </ScrollView>
         </View>
       </Modal>
@@ -1241,16 +1704,16 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               onChangeText={setNewPackName}
             />
             <TouchableOpacity
-              style={styles.addStickerBtn}
+              style={[styles.addStickerBtn, { borderColor: themeColor }]}
               onPress={addStickerToNewPack}
             >
-              <Plus color="#0084FF" size={18} />
+              <Plus color={themeColor} size={18} />
               <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>
                 Add Sticker Image ({newPackStickers.length})
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.savePackBtn}
+              style={[styles.savePackBtn, { backgroundColor: themeColor }]}
               onPress={savePublicStickerPack}
             >
               <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
@@ -1264,9 +1727,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               style={styles.createPackTrigger}
               onPress={() => setCreatingPack(true)}
             >
-              <Plus color="#0084FF" size={16} />
+              <Plus color={themeColor} size={16} />
               <Text
-                style={{ color: "#0084FF", fontWeight: "700", fontSize: 13 }}
+                style={{ color: themeColor, fontWeight: "700", fontSize: 13 }}
               >
                 Create New Sticker Pack
               </Text>
@@ -1329,7 +1792,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
               }}
             >
               <Text style={styles.forwardName}>{item.title}</Text>
-              <Text style={styles.forwardSend}>Link</Text>
+              <Text style={[styles.forwardSend, { color: themeColor }]}>
+                Link
+              </Text>
             </TouchableOpacity>
           )}
         />
@@ -1349,25 +1814,45 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
   curvedHeader: {
     paddingTop: 42,
-    paddingBottom: 16,
-    paddingHorizontal: 14,
-    backgroundColor: "#0084FF",
+    paddingBottom: 14,
+    paddingHorizontal: 10,
     flexDirection: "row",
     alignItems: "center",
     borderBottomLeftRadius: 28,
     borderBottomRightRadius: 28,
   },
   headerIconBtn: { padding: 8 },
-  headerCenter: { flex: 1, alignItems: "center" },
-  headerTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
-  statusPillRow: {
+  headerProfileTap: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    marginTop: 2,
+    flex: 1,
+    gap: 10,
   },
-  statusDot: { width: 7, height: 7, borderRadius: 3.5 },
-  headerSub: { color: "rgba(255,255,255,0.9)", fontSize: 11, fontWeight: "600" },
+  headerPfp: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+  },
+  headerOnlineDot: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: "#22C55E",
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+  },
+  headerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
+  headerSub: {
+    color: "rgba(255,255,255,0.9)",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 1,
+  },
   selectHeader: {
     paddingTop: 44,
     paddingBottom: 12,
@@ -1376,7 +1861,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
-    borderBottomColor: "#0084FF",
   },
   selectCount: {
     color: "#FFFFFF",
@@ -1400,7 +1884,6 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: "#0084FF",
     justifyContent: "center",
     alignItems: "center",
   },
@@ -1418,7 +1901,6 @@ const styles = StyleSheet.create({
     gap: 6,
     backgroundColor: "#000000",
     borderWidth: 1,
-    borderColor: "#0084FF",
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -1464,29 +1946,17 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     marginRight: 2,
   },
-  rowCheckActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
   msgAvatar: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#1E293B",
   },
-  msgAvatarBadge: {
-    position: "absolute",
-    right: -1,
-    bottom: -1,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: "#22C55E",
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#000000",
+  bubble: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 18,
   },
-  bubble: { maxWidth: "78%", paddingHorizontal: 14, paddingVertical: 11, borderRadius: 18 },
-  myBubble: { backgroundColor: "#0084FF", borderBottomRightRadius: 4 },
+  myBubble: { borderBottomRightRadius: 4 },
   otherBubble: {
     backgroundColor: "#0B111A",
     borderWidth: 1,
@@ -1500,38 +1970,67 @@ const styles = StyleSheet.create({
     marginBottom: 3,
   },
   senderName: {
-    color: "#0084FF",
     fontSize: 11,
     fontWeight: "700",
     marginBottom: 3,
   },
   msgText: { color: "#FFFFFF", fontSize: 14, lineHeight: 20 },
-  instaMediaImg: { width: 220, height: 220, borderRadius: 14, marginBottom: 6 },
+  instaMediaImg: {
+    width: 230,
+    height: 240,
+    borderRadius: 16,
+    borderWidth: 0,
+  },
+  multiImgGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    width: 232,
+    gap: 3,
+    borderRadius: 16,
+    overflow: "hidden",
+  },
+  multiImgCell: { width: 114, height: 114 },
+  borderlessImg: { width: "100%", height: "100%", borderWidth: 0 },
   stickerImg: { width: 120, height: 120, resizeMode: "contain" },
-  ephemeralCard: {
+  instaViewOnceCapsule: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "#000000",
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#0084FF",
+    gap: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
   },
-  ephemeralText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  viewOnceDashedCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewOnceDigit: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
+  viewOnceLabel: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   bookBubbleCard: {
     width: 210,
     backgroundColor: "#000000",
     borderRadius: 12,
     overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "#1E293B",
     marginBottom: 4,
   },
-  bookBubbleCover: { width: "100%", height: 150, resizeMode: "cover" },
+  bookBubbleCover: { width: "100%", height: 150, resizeMode: "cover", borderWidth: 0 },
   bookBubbleFooter: { flexDirection: "row", alignItems: "center", padding: 8 },
   bookBubbleTitle: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
-  bookBubbleSub: { color: "#0084FF", fontSize: 11 },
+  bookBubbleSub: { fontSize: 11, fontWeight: "600" },
+  commentTriggerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: "rgba(255,255,255,0.12)",
+  },
+  commentTriggerText: { color: "#E2E8F0", fontSize: 12, fontWeight: "700" },
   replyPreview: {
     backgroundColor: "rgba(0,0,0,0.35)",
     padding: 6,
@@ -1542,15 +2041,14 @@ const styles = StyleSheet.create({
   },
   replyAuthor: { color: "#E2E8F0", fontSize: 11, fontWeight: "700" },
   replyBody: { color: "#CBD5E1", fontSize: 12 },
-  reactionPill: {
-    alignSelf: "flex-end",
-    backgroundColor: "#000000",
-    borderWidth: 1,
+  instaReactionBubble: {
+    backgroundColor: "#0B111A",
+    borderWidth: 1.5,
     borderColor: "#1E293B",
-    borderRadius: 12,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    marginTop: 4,
+    borderRadius: 14,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginTop: -10,
   },
   seenLabel: {
     color: "#64748B",
@@ -1568,7 +2066,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     backgroundColor: "#0B111A",
     borderWidth: 1.5,
-    borderColor: "#0084FF",
     justifyContent: "center",
     alignItems: "center",
   },
@@ -1579,7 +2076,6 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 4.5,
-    backgroundColor: "#0084FF",
   },
   swipeIcon: { justifyContent: "center", paddingHorizontal: 14 },
   replyingBar: {
@@ -1597,6 +2093,27 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
   },
+  slideUpAttachMenu: {
+    position: "absolute",
+    left: 12,
+    bottom: 72,
+    width: 215,
+    backgroundColor: "#0B111A",
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    paddingHorizontal: 14,
+    zIndex: 50,
+  },
+  attachOptionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  attachOptionText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
   inputRow: {
     flexDirection: "row",
     paddingHorizontal: 12,
@@ -1635,7 +2152,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   sendBtn: {
-    backgroundColor: "#0084FF",
     width: 46,
     height: 46,
     borderRadius: 23,
@@ -1651,57 +2167,123 @@ const styles = StyleSheet.create({
     borderBottomColor: "#1E293B",
   },
   sheetRowText: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  emojiSendBtn: {
-    backgroundColor: "#0084FF",
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    justifyContent: "center",
+  catPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    marginRight: 7,
   },
   emojiGridCell: {
-    width: 52,
-    height: 52,
-    borderRadius: 12,
+    width: 46,
+    height: 46,
+    borderRadius: 10,
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
     justifyContent: "center",
     alignItems: "center",
   },
-  infoContainer: { flex: 1, backgroundColor: "#000000" },
-  infoHeader: {
-    paddingTop: 46,
-    paddingHorizontal: 14,
-    paddingBottom: 12,
-    backgroundColor: "#0B111A",
+  commentRow: {
     flexDirection: "row",
-    alignItems: "center",
     gap: 10,
+    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
+  commentAvatar: { width: 34, height: 34, borderRadius: 17 },
+  commentAuthor: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  commentBody: { color: "#CBD5E1", fontSize: 13, marginTop: 2 },
+  commentInputBar: {
+    flexDirection: "row",
+    gap: 8,
+    paddingTop: 8,
+    backgroundColor: "#0B111A",
+  },
+  commentField: {
+    flex: 1,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    color: "#FFFFFF",
+  },
+  commentPostBtn: {
+    paddingHorizontal: 16,
+    borderRadius: 20,
+    justifyContent: "center",
+  },
+  infoContainer: { flex: 1, backgroundColor: "#000000" },
+  infoCurvedHero: {
+    paddingTop: 44,
+    paddingBottom: 24,
+    paddingHorizontal: 16,
+    borderBottomLeftRadius: 32,
+    borderBottomRightRadius: 32,
+  },
+  infoTopNav: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
   infoHeaderTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
   bigPfp: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
-    borderWidth: 2,
-    borderColor: "#0084FF",
-    marginBottom: 12,
+    width: 104,
+    height: 104,
+    borderRadius: 52,
+    borderWidth: 2.5,
+    borderColor: "#FFFFFF",
+    marginBottom: 10,
   },
-  infoName: { color: "#FFFFFF", fontSize: 20, fontWeight: "800" },
-  infoSub: { color: "#0084FF", fontSize: 13, marginTop: 2, marginBottom: 18 },
-  settingsRow: { flexDirection: "row", gap: 10, width: "100%", marginBottom: 20 },
+  infoName: { color: "#FFFFFF", fontSize: 21, fontWeight: "800" },
+  infoSub: {
+    color: "rgba(255,255,255,0.9)",
+    fontSize: 12,
+    fontWeight: "600",
+    marginTop: 2,
+  },
+  infoDesc: {
+    color: "rgba(255,255,255,0.85)",
+    fontSize: 13,
+    textAlign: "center",
+    marginTop: 6,
+  },
+  settingGroupLabel: {
+    color: "#94A3B8",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1,
+    marginBottom: 10,
+  },
+  themeSwatchPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#0B111A",
+    borderWidth: 1.5,
+    borderColor: "#1E293B",
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    marginRight: 10,
+  },
+  themeDot: { width: 16, height: 16, borderRadius: 8 },
+  settingsRow: { flexDirection: "row", gap: 8, width: "100%", marginBottom: 18 },
   settingChip: {
     flex: 1,
     backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#1E293B",
     borderRadius: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     alignItems: "center",
-    gap: 6,
+    gap: 5,
   },
-  settingChipText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
+  settingChipText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   sharedTabs: {
     flexDirection: "row",
     width: "100%",
@@ -1712,8 +2294,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  sharedTabBtn: { flex: 1, paddingVertical: 8, alignItems: "center", borderRadius: 8 },
-  sharedTabActive: { backgroundColor: "#0084FF" },
+  sharedTabBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    alignItems: "center",
+    borderRadius: 8,
+  },
   sharedTabText: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
   mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" },
   mediaTile: {
@@ -1757,7 +2343,7 @@ const styles = StyleSheet.create({
     borderBottomColor: "#1E293B",
   },
   forwardName: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  forwardSend: { color: "#0084FF", fontWeight: "700", fontSize: 13 },
+  forwardSend: { fontWeight: "700", fontSize: 13 },
   createPackTrigger: {
     flexDirection: "row",
     alignItems: "center",
@@ -1784,10 +2370,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     backgroundColor: "#000000",
     borderWidth: 1,
-    borderColor: "#0084FF",
   },
   savePackBtn: {
-    backgroundColor: "#0084FF",
     padding: 13,
     borderRadius: 10,
     alignItems: "center",
