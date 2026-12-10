@@ -27,14 +27,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 
-const CHAT_THEMES = [
-  { name: "Electric Blue", color: "#0084FF" },
-  { name: "Crimson", color: "#EF4444" },
-  { name: "Emerald", color: "#10B981" },
-  { name: "Royal Violet", color: "#8B5CF6" },
-  { name: "Sunset Orange", color: "#F97316" },
-  { name: "Slate", color: "#3B82F6" },
-];
+const ACCENT = "#0084FF";
 
 export default function ChatInfoModal({
   visible,
@@ -48,7 +41,6 @@ export default function ChatInfoModal({
   isOnlineNow,
   statusText,
   chatMeta,
-  themeColor,
   currentUser,
   allUsersMap,
   sharedMedia,
@@ -83,10 +75,6 @@ export default function ChatInfoModal({
     });
   };
 
-  const updateChatTheme = async (hex) => {
-    await updateDoc(doc(db, "chats", chatId), { themeColor: hex });
-  };
-
   const saveGroupRules = async () => {
     await updateDoc(doc(db, "chats", chatId), { rules: rulesDraft.trim() });
     setRulesSavedToast(true);
@@ -112,13 +100,13 @@ export default function ChatInfoModal({
                     ? { uri: otherPhoto }
                     : require("../../assets/icon.png")
                 }
-                style={[styles.bigPfp, { borderColor: themeColor }]}
+                style={styles.bigPfp}
               />
             </TouchableOpacity>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Text style={styles.infoName}>{title}</Text>
               {otherUserLive?.isVerified && (
-                <BadgeCheck color="#0084FF" size={20} />
+                <BadgeCheck color={ACCENT} size={20} />
               )}
             </View>
             <Text style={[styles.infoSub, isOnlineNow && { color: "#22C55E" }]}>
@@ -130,43 +118,12 @@ export default function ChatInfoModal({
           </View>
 
           <View style={{ paddingHorizontal: 18, paddingTop: 18 }}>
-            <Text style={styles.settingGroupLabel}>CUSTOM CHAT THEME</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              style={{ marginBottom: 18 }}
-            >
-              {CHAT_THEMES.map((th) => (
-                <TouchableOpacity
-                  key={th.color}
-                  style={[
-                    styles.themeSwatchPill,
-                    themeColor === th.color && { borderColor: "#FFFFFF" },
-                  ]}
-                  onPress={() => updateChatTheme(th.color)}
-                >
-                  <View
-                    style={[styles.themeDot, { backgroundColor: th.color }]}
-                  />
-                  <Text
-                    style={{
-                      color: "#FFFFFF",
-                      fontSize: 12,
-                      fontWeight: "700",
-                    }}
-                  >
-                    {th.name}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-
             <View style={styles.settingsRow}>
               <TouchableOpacity
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("mutedBy")}
               >
-                <BellOff color={themeColor} size={18} />
+                <BellOff color={ACCENT} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.mutedBy?.[currentUser.firebaseUid]
                     ? "Unmute"
@@ -177,7 +134,7 @@ export default function ChatInfoModal({
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("generalBy")}
               >
-                <FolderInput color={themeColor} size={18} />
+                <FolderInput color={ACCENT} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.generalBy?.[currentUser.firebaseUid]
                     ? "Primary"
@@ -188,7 +145,7 @@ export default function ChatInfoModal({
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("pinnedBy")}
               >
-                <Pin color={themeColor} size={18} />
+                <Pin color={ACCENT} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
                     ? "Unpin"
@@ -216,7 +173,7 @@ export default function ChatInfoModal({
                             onlyAdminsCanSend: val,
                           })
                         }
-                        trackColor={{ false: "#1E293B", true: themeColor }}
+                        trackColor={{ false: "#1E293B", true: ACCENT }}
                         thumbColor="#FFFFFF"
                       />
                     </View>
@@ -230,10 +187,7 @@ export default function ChatInfoModal({
                       multiline
                     />
                     <TouchableOpacity
-                      style={[
-                        styles.saveRulesBtn,
-                        { backgroundColor: themeColor },
-                      ]}
+                      style={styles.saveRulesBtn}
                       onPress={saveGroupRules}
                     >
                       <Text
@@ -284,7 +238,7 @@ export default function ChatInfoModal({
                         >
                           <Text style={styles.memberRowName}>{u.username}</Text>
                           {u.isVerified && (
-                            <BadgeCheck color="#0084FF" size={14} />
+                            <BadgeCheck color={ACCENT} size={14} />
                           )}
                         </View>
                         <Text style={styles.memberRowSub}>
@@ -305,8 +259,7 @@ export default function ChatInfoModal({
                             {
                               backgroundColor: memberIsAdmin
                                 ? "#0B111A"
-                                : themeColor,
-                              borderColor: themeColor,
+                                : ACCENT,
                             },
                           ]}
                           onPress={() =>
@@ -333,8 +286,7 @@ export default function ChatInfoModal({
                               {
                                 backgroundColor: memberCanPostComm
                                   ? "#0B111A"
-                                  : themeColor,
-                                borderColor: themeColor,
+                                  : ACCENT,
                               },
                             ]}
                             onPress={() =>
@@ -363,7 +315,7 @@ export default function ChatInfoModal({
                   key={tab}
                   style={[
                     styles.sharedTabBtn,
-                    infoTab === tab && { backgroundColor: themeColor },
+                    infoTab === tab && { backgroundColor: ACCENT },
                   ]}
                   onPress={() => setInfoTab(tab)}
                 >
@@ -410,7 +362,7 @@ export default function ChatInfoModal({
               <View style={{ width: "100%" }}>
                 {sharedLinks.map((m) => (
                   <View key={m.id} style={styles.linkCard}>
-                    <Text style={{ color: themeColor, fontSize: 13 }}>
+                    <Text style={{ color: ACCENT, fontSize: 13 }}>
                       {m.text}
                     </Text>
                   </View>
@@ -432,7 +384,7 @@ export default function ChatInfoModal({
                       <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
                         {m.bookTitle}
                       </Text>
-                      <Text style={{ color: themeColor, fontSize: 12 }}>
+                      <Text style={{ color: ACCENT, fontSize: 12 }}>
                         Tap to open book
                       </Text>
                     </TouchableOpacity>
@@ -480,6 +432,7 @@ const styles = StyleSheet.create({
     height: 100,
     borderRadius: 50,
     borderWidth: 2,
+    borderColor: "#0084FF",
     marginBottom: 10,
   },
   infoName: { color: "#FFFFFF", fontSize: 20, fontWeight: "800" },
@@ -502,19 +455,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     marginBottom: 10,
   },
-  themeSwatchPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "#0B111A",
-    borderWidth: 1.5,
-    borderColor: "#1E293B",
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    marginRight: 10,
-  },
-  themeDot: { width: 16, height: 16, borderRadius: 8 },
   settingsRow: { flexDirection: "row", gap: 8, width: "100%", marginBottom: 18 },
   settingChip: {
     flex: 1,
@@ -555,6 +495,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   saveRulesBtn: {
+    backgroundColor: "#0084FF",
     paddingVertical: 10,
     borderRadius: 10,
     alignItems: "center",
@@ -586,6 +527,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
+    borderColor: "#0084FF",
   },
   roleToggleText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   sharedTabs: {
