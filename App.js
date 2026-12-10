@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useRef } from "react";
-import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ActivityIndicator,
+  StyleSheet,
+} from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { NavigationContainer } from "@react-navigation/native";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
@@ -104,7 +110,6 @@ function AppContent() {
   const wasBannedRef = useRef(false);
   const RootWrapper = useLiveComponent("App.js", "default", React.Fragment);
 
-  // Real-time user listener: syncs Blue Tick, permissions, and INSTANT BAN
   useEffect(() => {
     Notifications.requestPermissionsAsync().catch(() => {});
     let unsubUserDoc = null;
@@ -181,14 +186,14 @@ function AppContent() {
     );
   }
 
-  // Instant Black Blocked Screen if Banned by Head Admin
   if (currentUser.banned) {
     return (
       <View style={styles.centerBlack}>
         <Ban color="#EF4444" size={64} />
         <Text style={styles.blockedTitle}>You are blocked</Text>
         <Text style={styles.blockedSub}>
-          Your EduChat account ({currentUser.customUid}) has been suspended by an administrator.
+          Your EduChat account ({currentUser.customUid}) has been suspended by
+          an administrator.
         </Text>
         <TouchableOpacity
           style={styles.blockedSignOut}
@@ -228,9 +233,7 @@ function AppContent() {
               )}
             </Stack.Screen>
             <Stack.Screen name="AdminPanel">
-              {(props) => (
-                <AdminScreen {...props} currentUser={currentUser} />
-              )}
+              {(props) => <AdminScreen {...props} currentUser={currentUser} />}
             </Stack.Screen>
           </Stack.Navigator>
         </NavigationContainer>
