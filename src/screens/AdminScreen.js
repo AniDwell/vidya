@@ -32,6 +32,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 import { ConfirmModal } from "../components/BottomSheetModal";
+import { sendRemotePushNotification } from "../utils/pushNotifications";
 
 export default function AdminScreen({ navigation }) {
   const [users, setUsers] = useState([]);
@@ -109,9 +110,19 @@ export default function AdminScreen({ navigation }) {
 
   const toggleUserField = async (user, field) => {
     if (user.customUid === "EDU-AMNIN" && field === "banned") return;
+    const nextValue = !user[field];
     await updateDoc(doc(db, "users", user.id), {
-      [field]: !user[field],
+      [field]: nextValue,
     });
+
+    if (field === "banned" && nextValue === true && user.expoPushToken) {
+      await sendRemotePushNotification({
+        tokens: [user.expoPushToken],
+        title: "Account Blocked",
+        body: "You have been blocked by Redo Administration.",
+        data: { type: "BAN" },
+      });
+    }
   };
 
   return (
@@ -125,7 +136,7 @@ export default function AdminScreen({ navigation }) {
             <ArrowLeft color="#FFFFFF" size={22} />
           </TouchableOpacity>
           <View style={{ flex: 1 }}>
-            <Text style={styles.heroTitle}>Admin Control Panel</Text>
+            <Text style={styles.heroTitle}>Redo Admin Panel</Text>
             <Text style={styles.heroSub}>OFFICIAL • EDU-AMNIN</Text>
           </View>
           <ShieldAlert color="#FFFFFF" size={22} />
