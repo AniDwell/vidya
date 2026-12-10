@@ -82,13 +82,13 @@ export default function LoginScreen({ onLoginSuccess }) {
     const adminData = {
       firebaseUid: userCred.user.uid,
       customUid: "EDU-AMNIN",
-      username: existing.username || "EduChat Official",
+      username: existing.username || "Redo Official",
       email: HEAD_ADMIN_EMAIL,
-      bio: existing.bio || "Official Head Administrator of EduChat",
+      bio: existing.bio || "Official Head Administrator of Redo",
       bioChannels: existing.bioChannels || [],
       photoUrl:
         existing.photoUrl ||
-        "https://ui-avatars.com/api/?name=EduChat+Admin&background=0084FF&color=fff",
+        "https://ui-avatars.com/api/?name=Redo+Admin&background=0084FF&color=fff",
       isHeadAdmin: true,
       isVerified: true,
       officialTag: "OFFICIAL",
@@ -183,7 +183,7 @@ export default function LoginScreen({ onLoginSuccess }) {
         customUid,
         username: username.trim(),
         email: email.trim(),
-        bio: bio.trim() || "Learning on EduChat",
+        bio: bio.trim() || "Learning on Redo",
         bioChannels,
         photoUrl,
         isHeadAdmin: false,
@@ -219,11 +219,11 @@ export default function LoginScreen({ onLoginSuccess }) {
     >
       <View style={styles.card}>
         <Image source={require("../../assets/icon.png")} style={styles.logo} />
-        <Text style={styles.brand}>EDUCHAT</Text>
+        <Text style={styles.brand}>REDO</Text>
         <Text style={styles.sub}>
           {mode === "LOGIN"
             ? "Sign in with your Edu ID"
-            : "Create your EduChat account"}
+            : "Create your Redo account"}
         </Text>
 
         <View style={styles.tabRow}>
