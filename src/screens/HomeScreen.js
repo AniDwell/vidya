@@ -87,13 +87,12 @@ export default function HomeScreen({ currentUser, navigation }) {
   const [createType, setCreateType] = useState(null); // "GROUP" | "COMMUNITY"
   const [roomName, setRoomName] = useState("");
   const [roomDesc, setRoomDesc] = useState("");
-  const [roomPrivacy, setRoomPrivacy] = useState("PUBLIC"); // "PUBLIC" | "PRIVATE"
+  const [roomPrivacy, setRoomPrivacy] = useState("PUBLIC");
   const [roomPfpUri, setRoomPfpUri] = useState(null);
   const [selectedMembers, setSelectedMembers] = useState([]);
   const [specialPosters, setSpecialPosters] = useState([]);
   const [createError, setCreateError] = useState("");
   const [creating, setCreating] = useState(false);
-  const [commPermNotice, setCommPermNotice] = useState(false);
 
   // Chat Options, Delete & Full PFP
   const [menuChat, setMenuChat] = useState(null);
@@ -107,8 +106,7 @@ export default function HomeScreen({ currentUser, navigation }) {
   const prevUpdatedMap = useRef({});
   const isHeadAdmin =
     currentUser?.isHeadAdmin || currentUser?.customUid === "EDU-AMNIN";
-  const canCreateCommunity =
-    isHeadAdmin || !!currentUser?.canCreateCommunity;
+  const canCreateCommunity = isHeadAdmin || !!currentUser?.canCreateCommunity;
 
   useEffect(() => {
     return onSnapshot(collection(db, "users"), (snap) => {
@@ -152,9 +150,9 @@ export default function HomeScreen({ currentUser, navigation }) {
 
       setChats(list);
     });
-  }, []);
+  }, [currentUser.firebaseUid]);
 
-  // Listen to Public Communities so anyone can discover & join them
+  // Discover Public Communities
   useEffect(() => {
     const q = query(
       collection(db, "chats"),
@@ -213,7 +211,7 @@ export default function HomeScreen({ currentUser, navigation }) {
 
   const drawerHeight = drawerAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0, 146],
+    outputRange: [0, canCreateCommunity ? 146 : 98],
   });
 
   const handleStartChatWithUid = async (uidInput) => {
@@ -302,10 +300,7 @@ export default function HomeScreen({ currentUser, navigation }) {
 
   const openRoomCreator = (type) => {
     closePlusDrawer();
-    if (type === "COMMUNITY" && !canCreateCommunity) {
-      setCommPermNotice(true);
-      return;
-    }
+    if (type === "COMMUNITY" && !canCreateCommunity) return;
     setCreateType(type);
     setRoomName("");
     setRoomDesc("");
@@ -435,7 +430,7 @@ export default function HomeScreen({ currentUser, navigation }) {
   const unseenGeneral = getUnseenFor(generalChats);
   const totalUnseen = getUnseenFor(chats);
 
-  // ONLY Contacts (people with whom the user has an existing DIRECT chat)
+  // Contacts list (people with an existing DIRECT chat)
   const contactItems = directChats.map((c) => {
     const otherEntry = Object.entries(c.userDetails || {}).find(
       ([k]) => k !== currentUser.firebaseUid
@@ -454,7 +449,7 @@ export default function HomeScreen({ currentUser, navigation }) {
     };
   });
 
-  // Contacts only for Group/Community member picker
+  // Contacts-only list for Group / Community member selection
   const myContactUsers = contactItems
     .map((ct) => ct.userDoc)
     .filter((u) => u && u.firebaseUid);
@@ -635,20 +630,25 @@ export default function HomeScreen({ currentUser, navigation }) {
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={styles.drawerOption}
+            style={[
+              styles.drawerOption,
+              !canCreateCommunity && { borderBottomWidth: 0 },
+            ]}
             onPress={() => openRoomCreator("GROUP")}
           >
             <Users color="#FFFFFF" size={18} />
             <Text style={styles.drawerOptionText}>Create Group</Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[styles.drawerOption, { borderBottomWidth: 0 }]}
-            onPress={() => openRoomCreator("COMMUNITY")}
-          >
-            <Globe color="#FFFFFF" size={18} />
-            <Text style={styles.drawerOptionText}>Create Community</Text>
-          </TouchableOpacity>
+          {canCreateCommunity && (
+            <TouchableOpacity
+              style={[styles.drawerOption, { borderBottomWidth: 0 }]}
+              onPress={() => openRoomCreator("COMMUNITY")}
+            >
+              <Globe color="#FFFFFF" size={18} />
+              <Text style={styles.drawerOptionText}>Create Community</Text>
+            </TouchableOpacity>
+          )}
         </Animated.View>
 
         <View style={{ marginTop: 8 }}>
@@ -775,10 +775,11 @@ export default function HomeScreen({ currentUser, navigation }) {
             )}
           </View>
 
-          {/* Discover Public Communities */}
           {activeTab === "COMMUNITY" && publicCommunities.length > 0 && (
             <View style={styles.sectionBlock}>
-              <Text style={styles.sectionHeader}>Discover Public Communities</Text>
+              <Text style={styles.sectionHeader}>
+                Discover Public Communities
+              </Text>
               {publicCommunities.map((comm) => (
                 <View key={comm.id} style={styles.chatRow}>
                   <Image
@@ -800,7 +801,13 @@ export default function HomeScreen({ currentUser, navigation }) {
                     style={styles.joinPublicBtn}
                     onPress={() => joinPublicCommunity(comm)}
                   >
-                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>
+                    <Text
+                      style={{
+                        color: "#FFF",
+                        fontWeight: "700",
+                        fontSize: 12,
+                      }}
+                    >
                       Join
                     </Text>
                   </TouchableOpacity>
@@ -970,7 +977,7 @@ export default function HomeScreen({ currentUser, navigation }) {
         </View>
       </Modal>
 
-      {/* FULL-PAGE Create Group / Community Screen (Contacts-Only Members + Public/Private Community) */}
+      {/* FULL-PAGE Create Group / Community Screen */}
       <Modal
         visible={!!createType}
         animationType="slide"
@@ -1030,7 +1037,6 @@ export default function HomeScreen({ currentUser, navigation }) {
               multiline
             />
 
-            {/* Public vs Private Selector for Community */}
             {createType === "COMMUNITY" && (
               <View style={{ marginBottom: 14 }}>
                 <Text style={styles.memberSectionTitle}>COMMUNITY PRIVACY</Text>
@@ -1044,7 +1050,9 @@ export default function HomeScreen({ currentUser, navigation }) {
                   >
                     <Globe color="#FFFFFF" size={16} />
                     <Text style={styles.privacyTitle}>Public</Text>
-                    <Text style={styles.privacySub}>Anyone can discover & join</Text>
+                    <Text style={styles.privacySub}>
+                      Anyone can discover & join
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -1056,7 +1064,9 @@ export default function HomeScreen({ currentUser, navigation }) {
                   >
                     <Lock color="#FFFFFF" size={16} />
                     <Text style={styles.privacyTitle}>Private</Text>
-                    <Text style={styles.privacySub}>Invite or added members only</Text>
+                    <Text style={styles.privacySub}>
+                      Invite or added members only
+                    </Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1151,15 +1161,6 @@ export default function HomeScreen({ currentUser, navigation }) {
           </ScrollView>
         </View>
       </Modal>
-
-      <ConfirmModal
-        visible={commPermNotice}
-        title="Community Permission Required"
-        message="Ask Head Admin (EDU-AMNIN) to grant you Community creation permission."
-        confirmText="OK"
-        onConfirm={() => setCommPermNotice(false)}
-        onCancel={() => setCommPermNotice(false)}
-      />
 
       <ConfirmModal
         visible={!!chatToDelete}
