@@ -7,36 +7,104 @@ import {
   TextInput,
   ActivityIndicator,
   ScrollView,
+  FlatList,
   Image,
+  PanResponder,
+  Dimensions,
   StyleSheet,
 } from "react-native";
 import { WebView } from "react-native-webview";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as MediaLibrary from "expo-media-library";
+import * as FileSystem from "expo-file-system";
+import * as ImagePicker from "expo-image-picker";
 import {
   X,
-  FlipHorizontal,
-  RotateCcw,
+  Download,
   Crop,
   Type,
   PenTool,
   Send,
-  Eye,
-  Pipette,
   Smile,
-  Palette,
   Trash2,
+  Zap,
+  ZapOff,
+  RefreshCw,
+  Image as ImageIcon,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Undo2,
+  MoreVertical,
+  Edit3,
+  Check,
 } from "lucide-react-native";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../config/firebase";
 import { HalfBottomSheet } from "./BottomSheetModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
+
 const FONT_OPTIONS = [
-  { label: "Modern", css: "sans-serif" },
-  { label: "Serif", css: "Georgia, serif" },
-  { label: "Mono", css: "monospace" },
-  { label: "Script", css: "cursive" },
-  { label: "Impact", css: "Impact, sans-serif" },
+  { label: "Aa", css: "sans-serif", weight: "700", style: "normal" },
+  { label: "Aa", css: "Georgia, serif", weight: "700", style: "normal" },
+  { label: "Aa", css: "Georgia, serif", weight: "400", style: "italic" },
+  { label: "Aa", css: "monospace", weight: "700", style: "normal" },
+  { label: "Aa", css: "cursive", weight: "700", style: "normal" },
+  { label: "Aa", css: "Impact, sans-serif", weight: "900", style: "normal" },
 ];
+
+const BRUSH_SIZES = [3, 7, 13, 22];
+
+const RAINBOW_STOPS = [
+  "#FFFFFF",
+  "#94A3B8",
+  "#000000",
+  "#EF4444",
+  "#F97316",
+  "#EAB308",
+  "#22C55E",
+  "#06B6D4",
+  "#0084FF",
+  "#8B5CF6",
+  "#EC4899",
+];
+
+// Vertical Right-Edge Rainbow Color Slider matching WhatsApp Doodle & Text UI
+function VerticalRainbowSlider({ activeColor, onSelectColor }) {
+  const barHeight = 230;
+  const pickByY = (y) => {
+    const ratio = Math.max(0, Math.min(0.999, y / barHeight));
+    const idx = Math.floor(ratio * RAINBOW_STOPS.length);
+    onSelectColor(RAINBOW_STOPS[idx]);
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (e) => pickByY(e.nativeEvent.locationY),
+      onPanResponderMove: (e) => pickByY(e.nativeEvent.locationY),
+    })
+  ).current;
+
+  return (
+    <View style={styles.rainbowRailWrap} {...panResponder.panHandlers}>
+      <View style={[styles.rainbowActiveDot, { backgroundColor: activeColor }]} />
+      <View style={styles.rainbowBar}>
+        {RAINBOW_STOPS.map((hex) => (
+          <TouchableOpacity
+            key={hex}
+            activeOpacity={0.9}
+            onPress={() => onSelectColor(hex)}
+            style={{ flex: 1, width: "100%", backgroundColor: hex }}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
 
 const buildEditorHtml = (base64Img) => `
 <!DOCTYPE html>
@@ -47,22 +115,22 @@ const buildEditorHtml = (base64Img) => `
   * { margin:0; padding:0; box-sizing:border-box; user-select:none; -webkit-user-select:none; }
   html, body { width:100%; height:100%; background:#000; display:flex; align-items:center; justify-content:center; overflow:hidden; touch-action:none; }
   #wrap { width:100%; height:100%; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-  canvas { max-width:100vw; max-height:66vh; background:#000; transform-origin: center center; }
+  canvas { max-width:100vw; max-height:68vh; background:#000; transform-origin: center center; }
 </style>
 </head>
 <body>
 <div id="wrap"><canvas id="c"></canvas></div>
 <script>
   const c = document.getElementById('c');
-  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const ctx = c.getContext('2d');
   const img = new Image();
   img.src = "data:image/jpeg;base64,${base64Img}";
 
-  let flipH = false;
+  let rotateDeg = 0;
   let cropMode = 0; // 0=full, 1=square, 2=4:5
-  let mode = 'MOVE'; // 'MOVE' | 'DRAW' | 'DROPPER'
+  let mode = 'MOVE'; // 'MOVE' | 'DRAW'
   let brushColor = '#0084FF';
-  let brushSize = 6;
+  let brushSize = 7;
   let strokes = [];
   let currentStroke = null;
 
@@ -73,7 +141,6 @@ const buildEditorHtml = (base64Img) => `
   let tapStartTime = 0;
   let tapMoved = false;
 
-  // 2-Finger Gesture State (Zoom + Rotate selected item OR zoom canvas)
   let viewZoom = 1, viewPanX = 0, viewPanY = 0;
   let twoFingerStartDist = 0;
   let twoFingerStartAngle = 0;
@@ -89,26 +156,31 @@ const buildEditorHtml = (base64Img) => `
 
   function render() {
     if (!img.naturalWidth) return;
-    let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
+    const swapped = (rotateDeg % 180) !== 0;
+    let baseW = swapped ? img.naturalHeight : img.naturalWidth;
+    let baseH = swapped ? img.naturalWidth : img.naturalHeight;
+
+    let sw = baseW, sh = baseH;
     if (cropMode === 1) {
-      const m = Math.min(sw, sh);
-      sx = (sw - m) / 2; sy = (sh - m) / 2; sw = m; sh = m;
+      const m = Math.min(baseW, baseH);
+      sw = m; sh = m;
     } else if (cropMode === 2) {
-      const targetW = Math.min(sw, sh * 0.8);
-      const targetH = targetW / 0.8;
-      sx = (sw - targetW) / 2; sy = (sh - targetH) / 2; sw = targetW; sh = targetH;
+      sw = Math.min(baseW, baseH * 0.8);
+      sh = sw / 0.8;
     }
+
     const maxDim = 960;
     const scale = Math.min(1, maxDim / Math.max(sw, sh));
     c.width = Math.round(sw * scale);
     c.height = Math.round(sh * scale);
 
     ctx.save();
-    if (flipH) {
-      ctx.translate(c.width, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    ctx.translate(c.width / 2, c.height / 2);
+    ctx.rotate(rotateDeg * Math.PI / 180);
+    const drawScale = Math.max(c.width / baseW, c.height / baseH);
+    const dw = img.naturalWidth * drawScale;
+    const dh = img.naturalHeight * drawScale;
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
 
     ctx.lineCap = 'round';
@@ -132,26 +204,33 @@ const buildEditorHtml = (base64Img) => `
 
       if (it.kind === 'text') {
         const fontSize = 36;
-        ctx.font = 'bold ' + fontSize + 'px ' + (it.font || 'sans-serif');
-        ctx.textAlign = 'center';
+        ctx.font = (it.fontStyle || 'normal') + ' ' + (it.fontWeight || '700') + ' ' + fontSize + 'px ' + (it.font || 'sans-serif');
+        ctx.textAlign = it.align || 'center';
         ctx.textBaseline = 'middle';
         const lines = (it.text || '').split('\\n');
         let maxW = 0;
         lines.forEach((l) => { maxW = Math.max(maxW, ctx.measureText(l).width); });
-        const lineH = fontSize * 1.25;
-        const boxW = maxW + 28;
+        const lineH = fontSize * 1.28;
+        const boxW = maxW + 30;
         const boxH = lines.length * lineH + 16;
 
-        if (it.bgColor && it.bgColor !== 'transparent') {
-          ctx.fillStyle = it.bgColor;
+        if (it.bgStyle === 1) {
+          ctx.fillStyle = it.color === '#000000' ? '#FFFFFF' : '#000000';
+          ctx.beginPath();
+          ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 10);
+          ctx.fill();
+        } else if (it.bgStyle === 2) {
+          ctx.fillStyle = it.color || '#0084FF';
           ctx.beginPath();
           ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, 10);
           ctx.fill();
         }
-        ctx.fillStyle = it.color || '#FFFFFF';
+
+        ctx.fillStyle = it.bgStyle === 2 ? (it.color === '#FFFFFF' ? '#000000' : '#FFFFFF') : (it.color || '#FFFFFF');
+        const alignX = it.align === 'left' ? -maxW / 2 : it.align === 'right' ? maxW / 2 : 0;
         lines.forEach((line, idx) => {
           const ly = (idx - (lines.length - 1) / 2) * lineH;
-          ctx.fillText(line, 0, ly);
+          ctx.fillText(line, alignX, ly);
         });
         it._hitW = boxW * sc;
         it._hitH = boxH * sc;
@@ -173,7 +252,7 @@ const buildEditorHtml = (base64Img) => `
 
       if (it.id === selectedId && !window._exporting) {
         ctx.strokeStyle = '#0084FF';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         const hw = (it._hitW || 100) / sc + 14;
         const hh = (it._hitH || 50) / sc + 14;
         ctx.strokeRect(-hw / 2, -hh / 2, hw, hh);
@@ -210,14 +289,7 @@ const buildEditorHtml = (base64Img) => `
     const it = items.find((x) => x.id === selectedId);
     window.ReactNativeWebView.postMessage(JSON.stringify({
       type: 'SELECTED_ITEM',
-      item: it ? {
-        id: it.id,
-        kind: it.kind,
-        text: it.text || '',
-        color: it.color || '#FFFFFF',
-        bgColor: it.bgColor || 'transparent',
-        font: it.font || 'sans-serif',
-      } : null
+      item: it ? { id: it.id, kind: it.kind, text: it.text || '' } : null
     }));
   }
 
@@ -243,16 +315,6 @@ const buildEditorHtml = (base64Img) => `
     const pos = getCanvasPos(e.touches[0]);
     tapStartTime = Date.now();
     tapMoved = false;
-
-    if (mode === 'DROPPER') {
-      const px = Math.max(0, Math.min(c.width - 1, Math.round(pos.cx)));
-      const py = Math.max(0, Math.min(c.height - 1, Math.round(pos.cy)));
-      const d = ctx.getImageData(px, py, 1, 1).data;
-      const hex = '#' + [d[0], d[1], d[2]].map((v) => v.toString(16).padStart(2, '0')).join('');
-      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'PICKED_COLOR', hex }));
-      mode = 'MOVE';
-      return;
-    }
 
     if (mode === 'DRAW') {
       currentStroke = { color: brushColor, size: brushSize, pts: [{ x: pos.nx, y: pos.ny }] };
@@ -284,12 +346,10 @@ const buildEditorHtml = (base64Img) => `
 
       const activeItem = items.find((x) => x.id === selectedId);
       if (activeItem) {
-        // 2-finger pinch zoom & rotate on selected text/sticker
         activeItem.scale = Math.max(0.35, Math.min(4.0, itemStartScale * (dist / twoFingerStartDist)));
         activeItem.angle = (itemStartAngle + (angle - twoFingerStartAngle)) % 360;
         render();
       } else {
-        // 2-finger zoom on entire image
         viewZoom = Math.max(1, Math.min(4, pinchStartViewZoom * (dist / twoFingerStartDist)));
         if (viewZoom <= 1.02) { viewZoom = 1; viewPanX = 0; viewPanY = 0; }
         applyViewTransform();
@@ -328,10 +388,19 @@ const buildEditorHtml = (base64Img) => `
     currentStroke = null;
   });
 
-  window.setMode = (m, col) => { mode = m; if (col) brushColor = col; };
+  window.setDrawMode = (active, col, sz) => {
+    mode = active ? 'DRAW' : 'MOVE';
+    if (col) brushColor = col;
+    if (sz) brushSize = sz;
+  };
   window.setBrushColor = (col) => { brushColor = col; };
-  window.toggleFlip = () => { flipH = !flipH; render(); };
-  window.cycleCrop = () => { cropMode = (cropMode + 1) % 3; render(); };
+  window.setBrushSize = (sz) => { brushSize = sz; };
+  window.undoStroke = () => { strokes.pop(); render(); };
+  window.rotateCropStep = () => {
+    rotateDeg = (rotateDeg + 90) % 360;
+    if (rotateDeg === 0) cropMode = (cropMode + 1) % 3;
+    render();
+  };
 
   window.upsertText = (payload) => {
     if (payload.id) {
@@ -339,8 +408,11 @@ const buildEditorHtml = (base64Img) => `
       if (it) {
         it.text = payload.text;
         it.color = payload.color;
-        it.bgColor = payload.bgColor;
+        it.bgStyle = payload.bgStyle;
         it.font = payload.font;
+        it.fontWeight = payload.fontWeight;
+        it.fontStyle = payload.fontStyle;
+        it.align = payload.align;
         selectedId = it.id;
       }
     } else {
@@ -350,8 +422,11 @@ const buildEditorHtml = (base64Img) => `
         kind: 'text',
         text: payload.text,
         color: payload.color || '#FFFFFF',
-        bgColor: payload.bgColor || 'rgba(0,0,0,0.65)',
+        bgStyle: payload.bgStyle || 0,
         font: payload.font || 'sans-serif',
+        fontWeight: payload.fontWeight || '700',
+        fontStyle: payload.fontStyle || 'normal',
+        align: payload.align || 'center',
         x: 0.5,
         y: 0.45,
         angle: 0,
@@ -396,17 +471,10 @@ const buildEditorHtml = (base64Img) => `
     render();
   };
 
-  window.revertAll = () => {
-    flipH = false; cropMode = 0; strokes = []; items = []; selectedId = null; mode = 'MOVE';
-    viewZoom = 1; viewPanX = 0; viewPanY = 0; applyViewTransform();
-    notifySelection();
-    render();
-  };
-
   window.exportFinal = () => {
     window._exporting = true;
     render();
-    const out = c.toDataURL('image/jpeg', 0.86);
+    const out = c.toDataURL('image/jpeg', 0.88);
     window._exporting = false;
     render();
     window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'EXPORT', data: out }));
@@ -416,146 +484,311 @@ const buildEditorHtml = (base64Img) => `
 </html>
 `;
 
-function ColorWheelPicker({ activeColor, onSelectColor, onStartDropper }) {
-  const [hue, setHue] = useState(210);
-  const [light, setLight] = useState(50);
+const VIEW_MODES = [
+  { key: "UNLIMITED", label: "Unlimited", limit: 0 },
+  { key: "ONCE", label: "1", limit: 1 },
+  { key: "TWICE", label: "2", limit: 2 },
+];
 
-  const hslToHex = (h, s, l) => {
-    l /= 100;
-    const a = (s * Math.min(l, 1 - l)) / 100;
-    const f = (n) => {
-      const k = (n + h / 30) % 12;
-      const color = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
-      return Math.round(255 * color).toString(16).padStart(2, "0");
-    };
-    return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
+// 1. WhatsApp Camera Screen (Matching Screenshot 1000229918.jpg)
+export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGallery }) {
+  const [facing, setFacing] = useState("back");
+  const [flash, setFlash] = useState("off");
+  const [permission, requestPermission] = useCameraPermissions();
+  const cameraRef = useRef(null);
+
+  useEffect(() => {
+    if (visible && !permission?.granted) {
+      requestPermission();
+    }
+  }, [visible]);
+
+  const takePicture = async () => {
+    if (!cameraRef.current) return;
+    try {
+      const photo = await cameraRef.current.takePictureAsync({
+        base64: true,
+        quality: 0.82,
+      });
+      if (photo?.base64) {
+        onCaptured(photo.base64, photo.uri);
+      }
+    } catch {}
   };
 
-  const HUES = [0, 30, 60, 120, 175, 210, 245, 280, 320];
-  const LIGHTS = [20, 35, 50, 65, 85, 100];
-
   return (
-    <View style={styles.wheelBox}>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: 8,
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <View
-            style={[styles.colorPreviewDot, { backgroundColor: activeColor }]}
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <View style={styles.camContainer}>
+        {permission?.granted ? (
+          <CameraView
+            ref={cameraRef}
+            style={{ flex: 1 }}
+            facing={facing}
+            flash={flash}
           />
-          <Text
-            style={{
-              color: "#FFFFFF",
-              fontSize: 12,
-              fontWeight: "700",
-              fontFamily: "monospace",
-            }}
-          >
-            {activeColor}
-          </Text>
-        </View>
-        {onStartDropper && (
-          <TouchableOpacity
-            style={styles.dropperChip}
-            onPress={onStartDropper}
-          >
-            <Pipette color="#0084FF" size={14} />
-            <Text style={{ color: "#0084FF", fontSize: 11, fontWeight: "700" }}>
-              Eyedropper
+        ) : (
+          <View style={styles.camFallback}>
+            <Text style={{ color: "#FFFFFF", marginBottom: 12 }}>
+              Camera permission required
             </Text>
-          </TouchableOpacity>
+            <TouchableOpacity style={styles.primaryPill} onPress={requestPermission}>
+              <Text style={{ color: "#FFF", fontWeight: "700" }}>Grant Camera</Text>
+            </TouchableOpacity>
+          </View>
         )}
-      </View>
 
-      <View style={styles.hueRow}>
-        {HUES.map((h) => {
-          const swatch = hslToHex(h, 95, 52);
-          return (
-            <TouchableOpacity
-              key={h}
-              style={[
-                styles.hueSegment,
-                { backgroundColor: swatch },
-                hue === h && styles.swatchSelected,
-              ]}
-              onPress={() => {
-                setHue(h);
-                onSelectColor(hslToHex(h, 95, light));
-              }}
-            />
-          );
-        })}
-      </View>
+        {/* Top Bar: X on left, Flash on right */}
+        <View style={styles.camTopBar}>
+          <TouchableOpacity onPress={onClose} style={styles.camCircleIcon}>
+            <X color="#FFFFFF" size={22} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setFlash((f) => (f === "off" ? "on" : "off"))}
+            style={styles.camCircleIcon}
+          >
+            {flash === "on" ? (
+              <Zap color="#0084FF" size={20} />
+            ) : (
+              <ZapOff color="#FFFFFF" size={20} />
+            )}
+          </TouchableOpacity>
+        </View>
 
-      <View style={styles.hueRow}>
-        <TouchableOpacity
-          style={[
-            styles.hueSegment,
-            {
-              backgroundColor: "#000000",
-              borderWidth: 1,
-              borderColor: "#334155",
-            },
-          ]}
-          onPress={() => onSelectColor("#000000")}
-        />
-        {LIGHTS.map((l) => {
-          const swatch = hslToHex(hue, 95, l);
-          return (
-            <TouchableOpacity
-              key={l}
-              style={[styles.hueSegment, { backgroundColor: swatch }]}
-              onPress={() => {
-                setLight(l);
-                onSelectColor(swatch);
-              }}
-            />
-          );
-        })}
+        {/* Bottom Bar: Gallery button left, Big Shutter center, Flip right */}
+        <View style={styles.camBottomBar}>
+          <TouchableOpacity onPress={onOpenGallery} style={styles.camSideBtn}>
+            <ImageIcon color="#FFFFFF" size={22} />
+          </TouchableOpacity>
+
+          <TouchableOpacity onPress={takePicture} style={styles.shutterOuter}>
+            <View style={styles.shutterInner} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setFacing((f) => (f === "back" ? "front" : "back"))}
+            style={styles.camSideBtn}
+          >
+            <RefreshCw color="#FFFFFF" size={22} />
+          </TouchableOpacity>
+        </View>
       </View>
-    </View>
+    </Modal>
   );
 }
 
-const VIEW_MODES = [
-  { key: "UNLIMITED", label: "Unlimited", limit: 0 },
-  { key: "ONCE", label: "1", title: "View Once", limit: 1 },
-  { key: "TWICE", label: "2", title: "View Twice", limit: 2 },
-];
+// 2. WhatsApp Multi-Select Gallery Screen (Matching Screenshot 1000229920.jpg)
+export function WhatsAppGalleryModal({
+  visible,
+  onClose,
+  onSendAssets,
+  onEditSingleAsset,
+}) {
+  const [assets, setAssets] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const [caption, setCaption] = useState("");
+  const [viewModeIdx, setViewModeIdx] = useState(0);
+  const [hdEnabled, setHdEnabled] = useState(false);
 
+  useEffect(() => {
+    if (!visible) {
+      setSelected([]);
+      setCaption("");
+      setViewModeIdx(0);
+      return;
+    }
+    (async () => {
+      const { status } = await MediaLibrary.requestPermissionsAsync();
+      if (status === "granted") {
+        const res = await MediaLibrary.getAssetsAsync({
+          first: 80,
+          mediaType: ["photo"],
+          sortBy: [[MediaLibrary.SortBy.creationTime, false]],
+        });
+        setAssets(res.assets || []);
+      } else {
+        // Fallback to system picker
+        const res = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ImagePicker.MediaTypeOptions.Images,
+          allowsMultipleSelection: true,
+          quality: 0.85,
+        });
+        if (!res.canceled && res.assets?.length) {
+          onSendAssets(res.assets, { caption: "", viewLimit: 0 });
+        }
+        onClose();
+      }
+    })();
+  }, [visible]);
+
+  const toggleAsset = (asset) => {
+    setSelected((prev) => {
+      const exists = prev.find((x) => x.id === asset.id);
+      if (exists) return prev.filter((x) => x.id !== asset.id);
+      return [...prev, asset];
+    });
+  };
+
+  const currentMode = VIEW_MODES[viewModeIdx];
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <View style={styles.galContainer}>
+        {/* Top Bar: X | Recents | HD */}
+        <View style={styles.galTopBar}>
+          <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
+            <X color="#FFFFFF" size={22} />
+          </TouchableOpacity>
+          <Text style={styles.galTitle}>Recents</Text>
+          <TouchableOpacity
+            onPress={() => setHdEnabled((v) => !v)}
+            style={[styles.hdBadge, hdEnabled && { borderColor: "#0084FF" }]}
+          >
+            <Text
+              style={{
+                color: hdEnabled ? "#0084FF" : "#94A3B8",
+                fontSize: 11,
+                fontWeight: "800",
+              }}
+            >
+              HD
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* 4-Column Recent Photos Grid */}
+        <FlatList
+          data={assets}
+          numColumns={4}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => {
+            const selIndex = selected.findIndex((x) => x.id === item.id);
+            const isSel = selIndex !== -1;
+            return (
+              <TouchableOpacity
+                style={styles.galCell}
+                activeOpacity={0.85}
+                onPress={() => toggleAsset(item)}
+              >
+                <Image source={{ uri: item.uri }} style={styles.galThumb} />
+                <View
+                  style={[
+                    styles.galCheckBadge,
+                    isSel && styles.galCheckBadgeActive,
+                  ]}
+                >
+                  {isSel && (
+                    <Text style={styles.galCheckNum}>{selIndex + 1}</Text>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          }}
+        />
+
+        {/* Bottom Caption & Send Bar when >= 1 Image Selected */}
+        {selected.length > 0 && (
+          <View style={styles.galBottomBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={{ marginBottom: 8 }}
+              contentContainerStyle={{ gap: 6 }}
+            >
+              {selected.map((s) => (
+                <Image
+                  key={s.id}
+                  source={{ uri: s.uri }}
+                  style={styles.galMiniThumb}
+                />
+              ))}
+            </ScrollView>
+
+            <View style={styles.galInputRow}>
+              <TouchableOpacity
+                style={styles.galEditBtn}
+                onPress={() => onEditSingleAsset(selected[0])}
+              >
+                <Edit3 color="#FFFFFF" size={18} />
+              </TouchableOpacity>
+
+              <View style={styles.galCaptionBox}>
+                <TextInput
+                  style={styles.galCaptionInput}
+                  placeholder="Add a caption..."
+                  placeholderTextColor="#64748B"
+                  value={caption}
+                  onChangeText={setCaption}
+                />
+                <TouchableOpacity
+                  onPress={() =>
+                    setViewModeIdx((i) => (i + 1) % VIEW_MODES.length)
+                  }
+                  style={styles.viewCircleBtn}
+                >
+                  <Text style={styles.viewCircleText}>
+                    {currentMode.limit > 0 ? currentMode.limit : "∞"}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <TouchableOpacity
+                style={styles.galSendBtn}
+                onPress={() => {
+                  const chosen = [...selected];
+                  const cap = caption.trim();
+                  const lim = currentMode.limit;
+                  setSelected([]);
+                  setCaption("");
+                  onSendAssets(chosen, { caption: cap, viewLimit: lim });
+                }}
+              >
+                <Send color="#FFFFFF" size={18} />
+                <View style={styles.galSendCountBadge}>
+                  <Text style={styles.galSendCountText}>{selected.length}</Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+    </Modal>
+  );
+}
+
+// 3. WhatsApp Image Editor Modal (Matching Screenshots 1000229921, 1000229922, 1000229923)
 export default function MediaEditorModal({
   visible,
   base64Image,
+  recipientName = "EduChat",
   onClose,
   onSend,
 }) {
-  const [drawActive, setDrawActive] = useState(false);
-  const [dropperActive, setDropperActive] = useState(false);
-  const [brushColor, setBrushColor] = useState("#0084FF");
-  const [wheelOpen, setWheelOpen] = useState(false);
+  // Editor Mode: "PREVIEW" | "DOODLE" | "TEXT"
+  const [editorMode, setEditorMode] = useState("PREVIEW");
+  const [hdActive, setHdActive] = useState(false);
 
-  const [textModal, setTextModal] = useState(false);
+  // Doodle State
+  const [brushColor, setBrushColor] = useState("#0084FF");
+  const [brushSizeIdx, setBrushSizeIdx] = useState(1);
+
+  // Text (Aa) State
   const [editingTextId, setEditingTextId] = useState(null);
   const [textInput, setTextInput] = useState("");
   const [textColor, setTextColor] = useState("#FFFFFF");
-  const [textBg, setTextBg] = useState("rgba(0,0,0,0.7)");
-  const [textFont, setTextFont] = useState("sans-serif");
-  const [textColorTarget, setTextColorTarget] = useState("TEXT");
+  const [textBgStyle, setTextBgStyle] = useState(0); // 0=none, 1=black/white pill, 2=solid color pill
+  const [textFontIdx, setTextFontIdx] = useState(0);
+  const [textAlign, setTextAlign] = useState("center");
 
-  const [selectedItem, setSelectedItem] = useState(null);
-
+  // Stickers Drawer
   const [stickerOpen, setStickerOpen] = useState(false);
   const [emojiCatIdx, setEmojiCatIdx] = useState(0);
   const [publicPacks, setPublicPacks] = useState([]);
 
+  const [selectedItem, setSelectedItem] = useState(null);
   const [viewModeIdx, setViewModeIdx] = useState(0);
   const [caption, setCaption] = useState("");
   const [sending, setSending] = useState(false);
+  const [savedBanner, setSavedBanner] = useState(false);
   const webRef = useRef(null);
 
   useEffect(() => {
@@ -566,169 +799,253 @@ export default function MediaEditorModal({
 
   if (!base64Image) return null;
   const currentMode = VIEW_MODES[viewModeIdx];
+  const currentFont = FONT_OPTIONS[textFontIdx];
 
   const handleSend = () => {
     setSending(true);
     webRef.current?.injectJavaScript("window.exportFinal(); true;");
   };
 
-  const openNewTextModal = () => {
-    setEditingTextId(null);
-    setTextInput("");
-    setTextColor("#FFFFFF");
-    setTextBg("rgba(0,0,0,0.7)");
-    setTextFont("sans-serif");
-    setTextModal(true);
+  const enterDoodleMode = () => {
+    setEditorMode("DOODLE");
+    webRef.current?.injectJavaScript(
+      `window.setDrawMode(true, '${brushColor}', ${BRUSH_SIZES[brushSizeIdx]}); true;`
+    );
   };
 
-  const saveTextOverlay = () => {
-    if (!textInput.trim()) {
-      setTextModal(false);
-      return;
+  const exitDoodleMode = () => {
+    setEditorMode("PREVIEW");
+    webRef.current?.injectJavaScript("window.setDrawMode(false); true;");
+  };
+
+  const enterTextMode = (existingItem = null) => {
+    setEditorMode("TEXT");
+    if (existingItem) {
+      setEditingTextId(existingItem.id);
+      setTextInput(existingItem.text || "");
+      setTextColor(existingItem.color || "#FFFFFF");
+      setTextBgStyle(existingItem.bgStyle || 0);
+      setTextAlign(existingItem.align || "center");
+    } else {
+      setEditingTextId(null);
+      setTextInput("");
+      setTextColor("#FFFFFF");
+      setTextBgStyle(0);
+      setTextAlign("center");
     }
-    const payload = JSON.stringify({
-      id: editingTextId,
-      text: textInput.trim(),
-      color: textColor,
-      bgColor: textBg,
-      font: textFont,
-    });
-    webRef.current?.injectJavaScript(`window.upsertText(${payload}); true;`);
-    setTextModal(false);
+  };
+
+  const commitTextAndExit = () => {
+    if (textInput.trim()) {
+      const payload = JSON.stringify({
+        id: editingTextId,
+        text: textInput.trim(),
+        color: textColor,
+        bgStyle: textBgStyle,
+        font: currentFont.css,
+        fontWeight: currentFont.weight,
+        fontStyle: currentFont.style,
+        align: textAlign,
+      });
+      webRef.current?.injectJavaScript(`window.upsertText(${payload}); true;`);
+    }
+    setEditorMode("PREVIEW");
     setEditingTextId(null);
     setTextInput("");
+  };
+
+  const cycleAlignment = () => {
+    setTextAlign((prev) =>
+      prev === "center" ? "left" : prev === "left" ? "right" : "center"
+    );
   };
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        <View style={styles.topBar}>
-          <TouchableOpacity onPress={onClose} style={styles.toolBtn}>
-            <X color="#FFFFFF" size={20} />
-          </TouchableOpacity>
+        {/* TOP BAR CHANGES BY MODE (Matching Screenshots 1000229921, 1000229922, 1000229923) */}
+        {editorMode === "PREVIEW" && (
+          <View style={styles.topBar}>
+            <TouchableOpacity onPress={onClose} style={styles.circleToolBtn}>
+              <X color="#FFFFFF" size={20} />
+            </TouchableOpacity>
 
-          <View style={styles.toolsRow}>
-            <TouchableOpacity
-              style={styles.toolBtn}
-              onPress={() =>
-                webRef.current?.injectJavaScript("window.cycleCrop(); true;")
-              }
-            >
-              <Crop color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.toolBtn}
-              onPress={() =>
-                webRef.current?.injectJavaScript("window.toggleFlip(); true;")
-              }
-            >
-              <FlipHorizontal color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.toolBtn, drawActive && styles.toolBtnActive]}
-              onPress={() => {
-                const next = !drawActive;
-                setDrawActive(next);
-                setDropperActive(false);
-                webRef.current?.injectJavaScript(
-                  `window.setMode('${next ? "DRAW" : "MOVE"}', '${brushColor}'); true;`
-                );
-              }}
-            >
-              <PenTool color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.toolBtn, wheelOpen && styles.toolBtnActive]}
-              onPress={() => setWheelOpen((v) => !v)}
-            >
-              <Palette color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.toolBtn} onPress={openNewTextModal}>
-              <Type color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.toolBtn}
-              onPress={() => setStickerOpen(true)}
-            >
-              <Smile color="#FFFFFF" size={18} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.toolBtn}
-              onPress={() => {
-                setDrawActive(false);
-                setDropperActive(false);
-                webRef.current?.injectJavaScript("window.revertAll(); true;");
-              }}
-            >
-              <RotateCcw color="#EF4444" size={18} />
-            </TouchableOpacity>
-          </View>
-        </View>
+            <View style={styles.toolsRow}>
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={async () => {
+                  const fileUri =
+                    FileSystem.documentDirectory + `edited_${Date.now()}.jpg`;
+                  await FileSystem.writeAsStringAsync(fileUri, base64Image, {
+                    encoding: FileSystem.EncodingType.Base64,
+                  });
+                  const { status } =
+                    await MediaLibrary.requestPermissionsAsync();
+                  if (status === "granted") {
+                    await MediaLibrary.createAssetAsync(fileUri);
+                    setSavedBanner(true);
+                    setTimeout(() => setSavedBanner(false), 1800);
+                  }
+                }}
+              >
+                <Download color="#FFFFFF" size={18} />
+              </TouchableOpacity>
 
-        {dropperActive && (
-          <View style={styles.dropperBanner}>
-            <Pipette color="#0084FF" size={15} />
-            <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>
-              Tap anywhere on image to pick pixel color
-            </Text>
-          </View>
-        )}
-
-        {wheelOpen && (
-          <ColorWheelPicker
-            activeColor={brushColor}
-            onSelectColor={(hex) => {
-              setBrushColor(hex);
-              webRef.current?.injectJavaScript(
-                `window.setBrushColor('${hex}'); true;`
-              );
-            }}
-            onStartDropper={() => {
-              setDropperActive(true);
-              setDrawActive(false);
-              webRef.current?.injectJavaScript("window.setMode('DROPPER'); true;");
-            }}
-          />
-        )}
-
-        {/* Gesture Hint Strip when Text/Sticker is selected */}
-        {selectedItem && (
-          <View style={styles.gestureHintBar}>
-            <Text style={{ color: "#94A3B8", fontSize: 11 }}>
-              Drag with 1 finger • Pinch & twist with 2 fingers to zoom & rotate
-            </Text>
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              {selectedItem.kind === "text" && (
-                <TouchableOpacity
-                  onPress={() => {
-                    setEditingTextId(selectedItem.id);
-                    setTextInput(selectedItem.text);
-                    setTextColor(selectedItem.color);
-                    setTextBg(selectedItem.bgColor);
-                    setTextFont(selectedItem.font);
-                    setTextModal(true);
+              <TouchableOpacity
+                style={[
+                  styles.circleToolBtn,
+                  hdActive && { borderColor: "#0084FF" },
+                ]}
+                onPress={() => setHdActive((v) => !v)}
+              >
+                <Text
+                  style={{
+                    color: hdActive ? "#0084FF" : "#FFFFFF",
+                    fontSize: 11,
+                    fontWeight: "800",
                   }}
                 >
-                  <Text
-                    style={{ color: "#0084FF", fontWeight: "700", fontSize: 12 }}
-                  >
-                    Edit
-                  </Text>
-                </TouchableOpacity>
-              )}
+                  HD
+                </Text>
+              </TouchableOpacity>
+
               <TouchableOpacity
+                style={styles.circleToolBtn}
                 onPress={() =>
                   webRef.current?.injectJavaScript(
-                    "window.deleteSelected(); true;"
+                    "window.rotateCropStep(); true;"
                   )
                 }
               >
-                <Trash2 color="#EF4444" size={16} />
+                <Crop color="#FFFFFF" size={18} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={() => setStickerOpen(true)}
+              >
+                <Smile color="#FFFFFF" size={18} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={() => enterTextMode(null)}
+              >
+                <Text style={{ color: "#FFFFFF", fontSize: 14, fontWeight: "800" }}>
+                  Aa
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={enterDoodleMode}
+              >
+                <PenTool color="#FFFFFF" size={18} />
               </TouchableOpacity>
             </View>
           </View>
         )}
 
+        {editorMode === "DOODLE" && (
+          <View style={styles.topBar}>
+            <TouchableOpacity style={styles.donePillBtn} onPress={exitDoodleMode}>
+              <Text style={styles.donePillText}>Done</Text>
+            </TouchableOpacity>
+
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={() =>
+                  webRef.current?.injectJavaScript("window.undoStroke(); true;")
+                }
+              >
+                <Undo2 color="#FFFFFF" size={18} />
+              </TouchableOpacity>
+              <View
+                style={[
+                  styles.circleToolBtn,
+                  { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+                ]}
+              >
+                <PenTool color="#FFFFFF" size={18} />
+              </View>
+            </View>
+          </View>
+        )}
+
+        {editorMode === "TEXT" && (
+          <View style={styles.topBar}>
+            <TouchableOpacity
+              style={styles.donePillBtn}
+              onPress={commitTextAndExit}
+            >
+              <Text style={styles.donePillText}>Done</Text>
+            </TouchableOpacity>
+
+            <View style={{ flexDirection: "row", gap: 10 }}>
+              <TouchableOpacity
+                style={styles.circleToolBtn}
+                onPress={cycleAlignment}
+              >
+                {textAlign === "left" ? (
+                  <AlignLeft color="#FFFFFF" size={18} />
+                ) : textAlign === "right" ? (
+                  <AlignRight color="#FFFFFF" size={18} />
+                ) : (
+                  <AlignCenter color="#FFFFFF" size={18} />
+                )}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.circleToolBtn,
+                  textBgStyle > 0 && {
+                    backgroundColor: "#FFFFFF",
+                    borderColor: "#FFFFFF",
+                  },
+                ]}
+                onPress={() => setTextBgStyle((s) => (s + 1) % 3)}
+              >
+                <Text
+                  style={{
+                    color: textBgStyle > 0 ? "#000000" : "#FFFFFF",
+                    fontSize: 13,
+                    fontWeight: "800",
+                  }}
+                >
+                  A+
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ width: 48 }} />
+          </View>
+        )}
+
+        {savedBanner && (
+          <View style={styles.savedToast}>
+            <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>
+              Saved to gallery
+            </Text>
+          </View>
+        )}
+
+        {selectedItem && editorMode === "PREVIEW" && (
+          <View style={styles.selectedBar}>
+            <Text style={{ color: "#94A3B8", fontSize: 11 }}>
+              Drag with 1 finger • Pinch & twist with 2 fingers
+            </Text>
+            <TouchableOpacity
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.deleteSelected(); true;")
+              }
+            >
+              <Trash2 color="#EF4444" size={16} />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Canvas Workspace */}
         <View style={{ flex: 1 }}>
           <WebView
             ref={webRef}
@@ -738,22 +1055,10 @@ export default function MediaEditorModal({
             onMessage={async (e) => {
               try {
                 const msg = JSON.parse(e.nativeEvent.data);
-                if (msg.type === "PICKED_COLOR") {
-                  setDropperActive(false);
-                  setBrushColor(msg.hex);
-                  if (textModal) {
-                    if (textColorTarget === "TEXT") setTextColor(msg.hex);
-                    else setTextBg(msg.hex);
-                  }
-                } else if (msg.type === "SELECTED_ITEM") {
+                if (msg.type === "SELECTED_ITEM") {
                   setSelectedItem(msg.item);
                 } else if (msg.type === "EDIT_TEXT_ITEM") {
-                  setEditingTextId(msg.item.id);
-                  setTextInput(msg.item.text);
-                  setTextColor(msg.item.color || "#FFFFFF");
-                  setTextBg(msg.item.bgColor || "transparent");
-                  setTextFont(msg.item.font || "sans-serif");
-                  setTextModal(true);
+                  enterTextMode(msg.item);
                 } else if (msg.type === "EXPORT") {
                   await onSend(msg.data, {
                     caption: caption.trim(),
@@ -768,192 +1073,171 @@ export default function MediaEditorModal({
             }}
             style={{ flex: 1, backgroundColor: "#000000" }}
           />
-        </View>
 
-        {/* Bottom Caption + Instagram View-Once/Twice Circle Pill + Share to Chat */}
-        <View style={styles.bottomBar}>
-          <TouchableOpacity
-            style={styles.viewModeChip}
-            onPress={() => setViewModeIdx((i) => (i + 1) % VIEW_MODES.length)}
-          >
-            {currentMode.limit > 0 ? (
-              <View style={styles.instaViewCircle}>
-                <Text style={styles.instaViewNum}>{currentMode.limit}</Text>
-              </View>
-            ) : (
-              <Eye color="#0084FF" size={15} />
-            )}
-            <Text style={styles.viewModeText}>
-              {currentMode.title || currentMode.label}
-            </Text>
-          </TouchableOpacity>
+          {/* Right-Edge Vertical Rainbow Color Slider in DOODLE and TEXT modes */}
+          {(editorMode === "DOODLE" || editorMode === "TEXT") && (
+            <VerticalRainbowSlider
+              activeColor={editorMode === "DOODLE" ? brushColor : textColor}
+              onSelectColor={(hex) => {
+                if (editorMode === "DOODLE") {
+                  setBrushColor(hex);
+                  webRef.current?.injectJavaScript(
+                    `window.setBrushColor('${hex}'); true;`
+                  );
+                } else {
+                  setTextColor(hex);
+                }
+              }}
+            />
+          )}
 
-          <TextInput
-            style={styles.captionInput}
-            placeholder="Write note / caption..."
-            placeholderTextColor="#64748B"
-            value={caption}
-            onChangeText={setCaption}
-          />
-
-          <TouchableOpacity
-            style={styles.sendBtn}
-            onPress={handleSend}
-            disabled={sending}
-          >
-            {sending ? (
-              <ActivityIndicator color="#FFF" size="small" />
-            ) : (
-              <Send color="#FFF" size={18} />
-            )}
-          </TouchableOpacity>
-        </View>
-
-        {/* Rich Text / Note Composer Modal */}
-        <Modal
-          visible={textModal}
-          transparent
-          animationType="slide"
-          onRequestClose={() => setTextModal(false)}
-        >
-          <View style={styles.textModalOverlay}>
-            <View style={styles.textCard}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  marginBottom: 10,
-                }}
-              >
-                <Text
-                  style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "700" }}
-                >
-                  {editingTextId ? "Edit Note / Text" : "Add Note / Text"}
-                </Text>
-                <TouchableOpacity onPress={() => setTextModal(false)}>
-                  <X color="#94A3B8" size={20} />
-                </TouchableOpacity>
-              </View>
-
+          {/* Live Overlay Text Input when in TEXT (Aa) mode (Matching Screenshot 1000229923.jpg) */}
+          {editorMode === "TEXT" && (
+            <View style={styles.liveTextOverlay}>
               <TextInput
                 style={[
-                  styles.noteInput,
+                  styles.liveOverlayInput,
                   {
-                    color: textColor,
+                    color:
+                      textBgStyle === 2
+                        ? textColor === "#FFFFFF"
+                          ? "#000000"
+                          : "#FFFFFF"
+                        : textColor,
                     backgroundColor:
-                      textBg === "transparent" ? "#000000" : textBg,
+                      textBgStyle === 1
+                        ? textColor === "#000000"
+                          ? "#FFFFFF"
+                          : "#000000"
+                        : textBgStyle === 2
+                        ? textColor
+                        : "transparent",
+                    textAlign: textAlign,
+                    fontStyle: currentFont.style,
                   },
                 ]}
-                placeholder="Write your note or text..."
-                placeholderTextColor="#64748B"
+                placeholder="Add text"
+                placeholderTextColor="rgba(255,255,255,0.5)"
                 value={textInput}
                 onChangeText={setTextInput}
                 multiline
+                autoFocus
               />
+            </View>
+          )}
+        </View>
 
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginBottom: 10 }}
+        {/* BOTTOM BAR CHANGES BY MODE */}
+        {editorMode === "PREVIEW" && (
+          <View style={styles.previewBottomWrap}>
+            <View style={styles.captionPillRow}>
+              <ImageIcon color="#94A3B8" size={18} />
+              <TextInput
+                style={styles.captionInput}
+                placeholder="Add a caption..."
+                placeholderTextColor="#64748B"
+                value={caption}
+                onChangeText={setCaption}
+              />
+              <TouchableOpacity
+                style={styles.viewCircleBtn}
+                onPress={() =>
+                  setViewModeIdx((i) => (i + 1) % VIEW_MODES.length)
+                }
               >
-                {FONT_OPTIONS.map((f) => (
+                <Text style={styles.viewCircleText}>
+                  {currentMode.limit > 0 ? currentMode.limit : "∞"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.sendTargetRow}>
+              <View style={styles.recipientChip}>
+                <Text style={styles.recipientChipText} numberOfLines={1}>
+                  {recipientName}
+                </Text>
+              </View>
+
+              <TouchableOpacity
+                style={styles.sendBtn}
+                onPress={handleSend}
+                disabled={sending}
+              >
+                {sending ? (
+                  <ActivityIndicator color="#FFF" size="small" />
+                ) : (
+                  <Send color="#FFF" size={19} />
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {editorMode === "DOODLE" && (
+          <View style={styles.brushThicknessBar}>
+            {BRUSH_SIZES.map((sz, idx) => (
+              <TouchableOpacity
+                key={sz}
+                style={[
+                  styles.brushTipBtn,
+                  brushSizeIdx === idx && styles.brushTipBtnActive,
+                ]}
+                onPress={() => {
+                  setBrushSizeIdx(idx);
+                  webRef.current?.injectJavaScript(
+                    `window.setBrushSize(${sz}); true;`
+                  );
+                }}
+              >
+                <View
+                  style={{
+                    width: 18,
+                    height: Math.max(2, idx * 3 + 2),
+                    borderRadius: 4,
+                    backgroundColor: "#FFFFFF",
+                  }}
+                />
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        {editorMode === "TEXT" && (
+          <View style={styles.fontCirclesBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10, paddingHorizontal: 14 }}
+            >
+              {FONT_OPTIONS.map((f, idx) => {
+                const active = textFontIdx === idx;
+                return (
                   <TouchableOpacity
-                    key={f.css}
+                    key={idx}
                     style={[
-                      styles.fontChip,
-                      textFont === f.css && styles.fontChipActive,
+                      styles.aaCircle,
+                      active && styles.aaCircleActive,
                     ]}
-                    onPress={() => setTextFont(f.css)}
+                    onPress={() => setTextFontIdx(idx)}
                   >
                     <Text
                       style={{
-                        color: "#FFFFFF",
-                        fontSize: 12,
-                        fontWeight: "700",
+                        color: active ? "#000000" : "#FFFFFF",
+                        fontSize: 15,
+                        fontWeight: f.weight,
+                        fontStyle: f.style,
                       }}
                     >
                       {f.label}
                     </Text>
                   </TouchableOpacity>
-                ))}
-              </ScrollView>
-
-              <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
-                <TouchableOpacity
-                  style={[
-                    styles.targetBtn,
-                    textColorTarget === "TEXT" && styles.targetBtnActive,
-                  ]}
-                  onPress={() => setTextColorTarget("TEXT")}
-                >
-                  <Text
-                    style={{
-                      color: "#FFFFFF",
-                      fontSize: 12,
-                      fontWeight: "700",
-                    }}
-                  >
-                    Text Color
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.targetBtn,
-                    textColorTarget === "BG" && styles.targetBtnActive,
-                  ]}
-                  onPress={() => setTextColorTarget("BG")}
-                >
-                  <Text
-                    style={{
-                      color: "#FFFFFF",
-                      fontSize: 12,
-                      fontWeight: "700",
-                    }}
-                  >
-                    Background
-                  </Text>
-                </TouchableOpacity>
-                {textColorTarget === "BG" && (
-                  <TouchableOpacity
-                    style={styles.targetBtn}
-                    onPress={() => setTextBg("transparent")}
-                  >
-                    <Text
-                      style={{
-                        color: "#94A3B8",
-                        fontSize: 12,
-                        fontWeight: "700",
-                      }}
-                    >
-                      No Bg
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-
-              <ColorWheelPicker
-                activeColor={textColorTarget === "TEXT" ? textColor : textBg}
-                onSelectColor={(hex) => {
-                  if (textColorTarget === "TEXT") setTextColor(hex);
-                  else setTextBg(hex);
-                }}
-              />
-
-              <TouchableOpacity
-                style={styles.applyTextBtn}
-                onPress={saveTextOverlay}
-              >
-                <Text
-                  style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14 }}
-                >
-                  Done
-                </Text>
-              </TouchableOpacity>
-            </View>
+                );
+              })}
+            </ScrollView>
           </View>
-        </Modal>
+        )}
 
-        {/* Hardcoded Emoji & Public Sticker Drawer */}
+        {/* Stickers & Hardcoded Emojis Sheet */}
         <HalfBottomSheet
           visible={stickerOpen}
           onClose={() => setStickerOpen(false)}
@@ -968,8 +1252,8 @@ export default function MediaEditorModal({
               <TouchableOpacity
                 key={cat.title}
                 style={[
-                  styles.fontChip,
-                  emojiCatIdx === idx && styles.fontChipActive,
+                  styles.catChip,
+                  emojiCatIdx === idx && styles.catChipActive,
                 ]}
                 onPress={() => setEmojiCatIdx(idx)}
               >
@@ -994,7 +1278,7 @@ export default function MediaEditorModal({
               {(EMOJI_CATEGORIES[emojiCatIdx]?.emojis || []).map((em, i) => (
                 <TouchableOpacity
                   key={`${em}_${i}`}
-                  style={styles.emojiStickerTile}
+                  style={styles.emojiTile}
                   onPress={() => {
                     webRef.current?.injectJavaScript(
                       `window.addSticker({ emoji: '${em}' }); true;`
@@ -1050,150 +1334,499 @@ export default function MediaEditorModal({
   );
 }
 
+// 4. Clean Fullscreen Image Viewer (ONLY Image + Three Dots [Save, Delete for me, Unsend] + Pinch Zoom + Horizontal Swipe)
+export function FullscreenImageViewerModal({
+  visible,
+  images = [],
+  initialIndex = 0,
+  currentUserId,
+  onClose,
+  onSaveImage,
+  onDeleteForMe,
+  onUnsend,
+}) {
+  const [currentIndex, setCurrentIndex] = useState(initialIndex);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+  const listRef = useRef(null);
+
+  useEffect(() => {
+    setCurrentIndex(initialIndex);
+    setZoomed(false);
+    setHudVisible(true);
+    if (visible && listRef.current && initialIndex > 0) {
+      setTimeout(() => {
+        listRef.current?.scrollToIndex({ index: initialIndex, animated: false });
+      }, 40);
+    }
+  }, [visible, initialIndex]);
+
+  if (!visible || images.length === 0) return null;
+  const activeItem = images[currentIndex] || images[0];
+  const isSender = activeItem?.senderId === currentUserId;
+
+  return (
+    <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
+      <View style={styles.viewerContainer}>
+        {/* Horizontal Paging FlatList for Smooth Swiping Between Chat Images */}
+        <FlatList
+          ref={listRef}
+          data={images}
+          horizontal
+          pagingEnabled
+          scrollEnabled={!zoomed}
+          showsHorizontalScrollIndicator={false}
+          keyExtractor={(item, idx) => `${item.id}_${idx}`}
+          getItemLayout={(_, index) => ({
+            length: SCREEN_WIDTH,
+            offset: SCREEN_WIDTH * index,
+            index,
+          })}
+          onMomentumScrollEnd={(e) => {
+            const idx = Math.round(
+              e.nativeEvent.contentOffset.x / SCREEN_WIDTH
+            );
+            setCurrentIndex(idx);
+          }}
+          renderItem={({ item }) => (
+            <View style={{ width: SCREEN_WIDTH, height: SCREEN_HEIGHT }}>
+              <ScrollView
+                maximumZoomScale={4}
+                minimumZoomScale={1}
+                pinchGestureEnabled
+                bouncesZoom
+                onScrollEndDrag={(e) => {
+                  const z = e.nativeEvent.zoomScale || 1;
+                  setZoomed(z > 1.05);
+                }}
+                contentContainerStyle={styles.viewerSlide}
+              >
+                <TouchableOpacity
+                  activeOpacity={1}
+                  onPress={() => setHudVisible((v) => !v)}
+                >
+                  <Image
+                    source={{ uri: item.url }}
+                    style={{
+                      width: SCREEN_WIDTH,
+                      height: SCREEN_HEIGHT * 0.85,
+                    }}
+                    resizeMode="contain"
+                  />
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          )}
+        />
+
+        {/* Minimal Top Overlay: ONLY X and Three Dots (•••) */}
+        {hudVisible && (
+          <View style={styles.viewerTopBar}>
+            <TouchableOpacity onPress={onClose} style={styles.viewerIconBtn}>
+              <X color="#FFFFFF" size={24} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setMenuOpen(true)}
+              style={styles.viewerIconBtn}
+            >
+              <MoreVertical color="#FFFFFF" size={24} />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Three Dots Menu: ONLY Save, Delete for me, and Unsend */}
+        <HalfBottomSheet
+          visible={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          title="Image Options"
+        >
+          <TouchableOpacity
+            style={styles.viewerMenuRow}
+            onPress={async () => {
+              setMenuOpen(false);
+              await onSaveImage(activeItem);
+            }}
+          >
+            <Download color="#0084FF" size={20} />
+            <Text style={styles.viewerMenuText}>Save</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.viewerMenuRow}
+            onPress={async () => {
+              setMenuOpen(false);
+              onClose();
+              await onDeleteForMe(activeItem);
+            }}
+          >
+            <Trash2 color="#FFFFFF" size={20} />
+            <Text style={styles.viewerMenuText}>Delete for me</Text>
+          </TouchableOpacity>
+
+          {isSender && (
+            <TouchableOpacity
+              style={styles.viewerMenuRow}
+              onPress={async () => {
+                setMenuOpen(false);
+                onClose();
+                await onUnsend(activeItem);
+              }}
+            >
+              <Trash2 color="#EF4444" size={20} />
+              <Text style={[styles.viewerMenuText, { color: "#EF4444" }]}>
+                Unsend
+              </Text>
+            </TouchableOpacity>
+          )}
+        </HalfBottomSheet>
+      </View>
+    </Modal>
+  );
+}
+
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#000000" },
-  topBar: {
-    paddingTop: 42,
-    paddingHorizontal: 10,
-    paddingBottom: 10,
-    backgroundColor: "#0B111A",
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  toolsRow: { flexDirection: "row", gap: 6 },
-  toolBtn: {
-    padding: 8,
-    borderRadius: 9,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-  },
-  toolBtnActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  dropperBanner: {
-    flexDirection: "row",
-    alignItems: "center",
+  // Camera styles
+  camContainer: { flex: 1, backgroundColor: "#000000" },
+  camFallback: {
+    flex: 1,
     justifyContent: "center",
-    gap: 8,
-    backgroundColor: "#0B111A",
-    paddingVertical: 7,
-    borderBottomWidth: 1,
-    borderBottomColor: "#0084FF",
+    alignItems: "center",
+    backgroundColor: "#000000",
   },
-  gestureHintBar: {
+  primaryPill: {
+    backgroundColor: "#0084FF",
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 20,
+  },
+  camTopBar: {
+    position: "absolute",
+    top: 44,
+    left: 16,
+    right: 16,
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  camCircleIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  camBottomBar: {
+    position: "absolute",
+    bottom: 36,
+    left: 28,
+    right: 28,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  camSideBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "rgba(0,0,0,0.55)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  shutterOuter: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    borderWidth: 4,
+    borderColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  shutterInner: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: "#FFFFFF",
+  },
+
+  // Gallery styles
+  galContainer: { flex: 1, backgroundColor: "#000000" },
+  galTopBar: {
+    paddingTop: 42,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     backgroundColor: "#0B111A",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
-  wheelBox: {
-    backgroundColor: "#0B111A",
-    padding: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#1E293B",
+  galTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
+  hdBadge: {
+    borderWidth: 1.5,
+    borderColor: "#64748B",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
   },
-  colorPreviewDot: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1,
+  galCell: {
+    width: SCREEN_WIDTH / 4,
+    height: SCREEN_WIDTH / 4,
+    padding: 1,
+    position: "relative",
+  },
+  galThumb: { width: "100%", height: "100%", backgroundColor: "#0B111A" },
+  galCheckBadge: {
+    position: "absolute",
+    top: 6,
+    right: 6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
     borderColor: "#FFFFFF",
-  },
-  dropperChip: {
-    flexDirection: "row",
+    backgroundColor: "rgba(0,0,0,0.4)",
+    justifyContent: "center",
     alignItems: "center",
-    gap: 5,
-    backgroundColor: "#000000",
-    borderWidth: 1,
+  },
+  galCheckBadgeActive: {
+    backgroundColor: "#0084FF",
     borderColor: "#0084FF",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
   },
-  hueRow: { flexDirection: "row", gap: 6, marginBottom: 6 },
-  hueSegment: { flex: 1, height: 24, borderRadius: 6 },
-  swatchSelected: { borderWidth: 2, borderColor: "#FFFFFF" },
-  bottomBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 10,
-    paddingBottom: 22,
+  galCheckNum: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
+  galBottomBar: {
     backgroundColor: "#0B111A",
+    padding: 10,
+    paddingBottom: 20,
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
   },
-  viewModeChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
+  galMiniThumb: { width: 44, height: 44, borderRadius: 8 },
+  galInputRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  galEditBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: "#000000",
     borderWidth: 1,
-    borderColor: "#0084FF",
-    paddingHorizontal: 9,
-    paddingVertical: 8,
-    borderRadius: 12,
+    borderColor: "#1E293B",
+    justifyContent: "center",
+    alignItems: "center",
   },
-  instaViewCircle: {
+  galCaptionBox: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#000000",
+    borderRadius: 22,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  galCaptionInput: { flex: 1, color: "#FFFFFF", paddingVertical: 9, fontSize: 14 },
+  galSendBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "#0084FF",
+    justifyContent: "center",
+    alignItems: "center",
+    position: "relative",
+  },
+  galSendCountBadge: {
+    position: "absolute",
+    top: -4,
+    right: -2,
+    backgroundColor: "#FFFFFF",
     width: 18,
     height: 18,
     borderRadius: 9,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  galSendCountText: { color: "#000000", fontSize: 10, fontWeight: "800" },
+
+  // Editor styles
+  container: { flex: 1, backgroundColor: "#000000" },
+  topBar: {
+    paddingTop: 42,
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    backgroundColor: "#000000",
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  toolsRow: { flexDirection: "row", gap: 8 },
+  circleToolBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  donePillBtn: {
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 18,
+  },
+  donePillText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  savedToast: {
+    position: "absolute",
+    top: 94,
+    alignSelf: "center",
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#0084FF",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 12,
+    zIndex: 40,
+  },
+  selectedBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#0B111A",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  rainbowRailWrap: {
+    position: "absolute",
+    right: 12,
+    top: 24,
+    alignItems: "center",
+    zIndex: 30,
+  },
+  rainbowActiveDot: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: "#FFFFFF",
+    marginBottom: 8,
+  },
+  rainbowBar: {
+    width: 14,
+    height: 230,
+    borderRadius: 7,
+    overflow: "hidden",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  liveTextOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 36,
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  liveOverlayInput: {
+    fontSize: 28,
+    fontWeight: "800",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 12,
+    minWidth: 180,
+  },
+  previewBottomWrap: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 18,
+    backgroundColor: "#000000",
+    gap: 10,
+  },
+  captionPillRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#0B111A",
+    borderRadius: 24,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    gap: 8,
+  },
+  captionInput: {
+    flex: 1,
+    color: "#FFFFFF",
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  viewCircleBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 1.5,
     borderStyle: "dashed",
     borderColor: "#0084FF",
     justifyContent: "center",
     alignItems: "center",
   },
-  instaViewNum: { color: "#0084FF", fontSize: 10, fontWeight: "800" },
-  viewModeText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
-  captionInput: {
-    flex: 1,
-    backgroundColor: "#000000",
+  viewCircleText: { color: "#0084FF", fontSize: 11, fontWeight: "800" },
+  sendTargetRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  recipientChip: {
+    backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#1E293B",
-    borderRadius: 20,
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    color: "#FFFFFF",
+    paddingVertical: 8,
+    borderRadius: 18,
+    maxWidth: "70%",
   },
+  recipientChipText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   sendBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: "#0084FF",
     justifyContent: "center",
     alignItems: "center",
   },
-  textModalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.85)",
-    justifyContent: "flex-end",
+  brushThicknessBar: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    alignItems: "center",
+    paddingVertical: 14,
+    paddingBottom: 24,
+    backgroundColor: "#000000",
   },
-  textCard: {
+  brushTipBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  brushTipBtnActive: { backgroundColor: "#1E293B" },
+  fontCirclesBar: {
+    paddingVertical: 12,
+    paddingBottom: 20,
+    backgroundColor: "#000000",
+  },
+  aaCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: "#0B111A",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    padding: 16,
-    borderTopWidth: 1,
-    borderColor: "#1E293B",
-  },
-  noteInput: {
     borderWidth: 1,
     borderColor: "#1E293B",
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 16,
-    fontWeight: "700",
-    minHeight: 68,
-    marginBottom: 10,
+    justifyContent: "center",
+    alignItems: "center",
   },
-  fontChip: {
+  aaCircleActive: { backgroundColor: "#FFFFFF", borderColor: "#FFFFFF" },
+  catChip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 8,
@@ -1202,27 +1835,10 @@ const styles = StyleSheet.create({
     borderColor: "#1E293B",
     marginRight: 8,
   },
-  fontChipActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  targetBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    alignItems: "center",
-  },
-  targetBtnActive: { borderColor: "#0084FF", backgroundColor: "#07192E" },
-  applyTextBtn: {
-    backgroundColor: "#0084FF",
-    paddingVertical: 13,
-    borderRadius: 10,
-    alignItems: "center",
-    marginTop: 8,
-  },
-  emojiStickerTile: {
-    width: 48,
-    height: 48,
+  catChipActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  emojiTile: {
+    width: 46,
+    height: 46,
     borderRadius: 10,
     backgroundColor: "#000000",
     borderWidth: 1,
@@ -1230,4 +1846,39 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+
+  // Fullscreen Image Viewer styles
+  viewerContainer: { flex: 1, backgroundColor: "#000000" },
+  viewerSlide: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#000000",
+  },
+  viewerTopBar: {
+    position: "absolute",
+    top: 42,
+    left: 14,
+    right: 14,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  viewerIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewerMenuRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  viewerMenuText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
 });
