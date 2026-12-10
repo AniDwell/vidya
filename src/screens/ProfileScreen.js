@@ -61,7 +61,6 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
     });
   }, [currentUser.firebaseUid]);
 
-  // Listen to books uploaded by this user
   useEffect(() => {
     const q = query(
       collection(db, "public_syllabus"),
@@ -150,7 +149,7 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Curved Rounded-Corner Electric Blue Hero Card (Matching Home & Chat) */}
+      {/* Curved Rounded-Corner Electric Blue Hero Card */}
       <View style={styles.curvedHero}>
         <TouchableOpacity onPress={() => setPfpVisible(true)}>
           <Image source={{ uri: currentUser.photoUrl }} style={styles.avatar} />
@@ -171,7 +170,6 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
 
         <Text style={styles.bio}>{currentUser.bio}</Text>
 
-        {/* Admin Panel Access Button for Head Admin */}
         {isHeadAdmin && (
           <TouchableOpacity
             style={styles.adminPanelBtn}
@@ -184,7 +182,7 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
       </View>
 
       <View style={styles.bodyWrap}>
-        {/* Unique Edu ID + Copy + Share QR Card */}
+        {/* Unique Edu ID + Copy + Share QR */}
         <View style={styles.qrCard}>
           <Text style={styles.uidLabel}>YOUR UNIQUE EDU ID</Text>
           <View style={styles.uidActionRow}>
@@ -196,10 +194,7 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
                 <Copy color="#0084FF" size={16} />
               )}
               <Text
-                style={[
-                  styles.copyText,
-                  copiedToast && { color: "#22C55E" },
-                ]}
+                style={[styles.copyText, copiedToast && { color: "#22C55E" }]}
               >
                 {copiedToast ? "Copied" : "Copy"}
               </Text>
@@ -254,7 +249,7 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
           )}
         </View>
 
-        {/* Uploaded Books by User */}
+        {/* Uploaded Books */}
         {uploadedBooks.length > 0 && (
           <View style={styles.booksSection}>
             <View style={styles.bioHeaderRow}>
