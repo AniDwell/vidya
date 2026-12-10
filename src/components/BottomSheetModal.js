@@ -11,158 +11,24 @@ import {
   StyleSheet,
   Dimensions,
 } from "react-native";
-import { X, Check, Send, Edit3 } from "lucide-react-native";
+import { X, ZoomIn, ZoomOut, Check, Send, Edit3 } from "lucide-react-native";
 
 const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get("window");
 
-// True 2-Finger Pinch-to-Zoom + Pan + Double-Tap Zoom (Works smoothly on Android & iOS)
-export function PinchZoomImage({
-  uri,
-  width = SCREEN_WIDTH,
-  height = SCREEN_HEIGHT * 0.78,
-  onSingleTap,
-  onZoomStateChange,
-}) {
-  const scaleAnim = useRef(new Animated.Value(1)).current;
-  const translateX = useRef(new Animated.Value(0)).current;
-  const translateY = useRef(new Animated.Value(0)).current;
-
-  const scaleRef = useRef(1);
-  const offsetX = useRef(0);
-  const offsetY = useRef(0);
-  const startDist = useRef(0);
-  const startScale = useRef(1);
-  const lastTap = useRef(0);
-
-  const setZoomValues = (nextScale, nextX = 0, nextY = 0, animated = false) => {
-    const clamped = Math.max(1, Math.min(4, nextScale));
-    scaleRef.current = clamped;
-    const fx = clamped <= 1.02 ? 0 : nextX;
-    const fy = clamped <= 1.02 ? 0 : nextY;
-    offsetX.current = fx;
-    offsetY.current = fy;
-
-    onZoomStateChange && onZoomStateChange(clamped > 1.05);
-
-    if (animated) {
-      Animated.parallel([
-        Animated.timing(scaleAnim, { toValue: clamped, duration: 180, useNativeDriver: true }),
-        Animated.timing(translateX, { toValue: fx, duration: 180, useNativeDriver: true }),
-        Animated.timing(translateY, { toValue: fy, duration: 180, useNativeDriver: true }),
-      ]).start();
-    } else {
-      scaleAnim.setValue(clamped);
-      translateX.setValue(fx);
-      translateY.setValue(fy);
-    }
-  };
-
-  const getDistance = (touches) => {
-    const dx = touches[0].pageX - touches[1].pageX;
-    const dy = touches[0].pageY - touches[1].pageY;
-    return Math.hypot(dx, dy) || 1;
-  };
-
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: (evt) => evt.nativeEvent.touches.length === 2,
-      onMoveShouldSetPanResponder: (evt, gs) =>
-        evt.nativeEvent.touches.length === 2 ||
-        (scaleRef.current > 1.05 && (Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 4)),
-      onPanResponderGrant: (evt) => {
-        if (evt.nativeEvent.touches.length === 2) {
-          startDist.current = getDistance(evt.nativeEvent.touches);
-          startScale.current = scaleRef.current;
-        }
-      },
-      onPanResponderMove: (evt, gs) => {
-        const touches = evt.nativeEvent.touches;
-        if (touches.length === 2) {
-          if (!startDist.current) {
-            startDist.current = getDistance(touches);
-            startScale.current = scaleRef.current;
-            return;
-          }
-          const dist = getDistance(touches);
-          const nextScale = startScale.current * (dist / startDist.current);
-          setZoomValues(nextScale, offsetX.current, offsetY.current, false);
-        } else if (touches.length === 1 && scaleRef.current > 1.05) {
-          const maxPanX = ((scaleRef.current - 1) * width) / 2;
-          const maxPanY = ((scaleRef.current - 1) * height) / 2;
-          const nx = Math.max(-maxPanX, Math.min(maxPanX, offsetX.current + gs.dx));
-          const ny = Math.max(-maxPanY, Math.min(maxPanY, offsetY.current + gs.dy));
-          translateX.setValue(nx);
-          translateY.setValue(ny);
-        }
-      },
-      onPanResponderRelease: (_, gs) => {
-        startDist.current = 0;
-        if (scaleRef.current <= 1.05) {
-          setZoomValues(1, 0, 0, true);
-        } else {
-          const maxPanX = ((scaleRef.current - 1) * width) / 2;
-          const maxPanY = ((scaleRef.current - 1) * height) / 2;
-          offsetX.current = Math.max(-maxPanX, Math.min(maxPanX, offsetX.current + gs.dx));
-          offsetY.current = Math.max(-maxPanY, Math.min(maxPanY, offsetY.current + gs.dy));
-        }
-      },
-    })
-  ).current;
-
-  const handlePress = () => {
-    const now = Date.now();
-    if (now - lastTap.current < 280) {
-      lastTap.current = 0;
-      if (scaleRef.current > 1.2) {
-        setZoomValues(1, 0, 0, true);
-      } else {
-        setZoomValues(2.3, 0, 0, true);
-      }
-    } else {
-      lastTap.current = now;
-      setTimeout(() => {
-        if (lastTap.current === now && onSingleTap) {
-          onSingleTap();
-        }
-      }, 285);
-    }
-  };
-
-  return (
-    <View
-      style={{
-        width,
-        height,
-        justifyContent: "center",
-        alignItems: "center",
-        overflow: "hidden",
-      }}
-      {...panResponder.panHandlers}
-    >
-      <TouchableOpacity activeOpacity={1} onPress={handlePress}>
-        <Animated.Image
-          source={{ uri }}
-          style={{
-            width,
-            height,
-            transform: [
-              { translateX },
-              { translateY },
-              { scale: scaleAnim },
-            ],
-          }}
-          resizeMode="contain"
-        />
-      </TouchableOpacity>
-    </View>
-  );
-}
-
 export function HalfBottomSheet({ visible, onClose, title, children }) {
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
       <View style={styles.sheetOverlay}>
-        <TouchableOpacity style={styles.sheetBackdrop} activeOpacity={1} onPress={onClose} />
+        <TouchableOpacity
+          style={styles.sheetBackdrop}
+          activeOpacity={1}
+          onPress={onClose}
+        />
         <View style={styles.sheetContainer}>
           <View style={styles.handleBar} />
           <View style={styles.sheetHeader}>
@@ -226,10 +92,14 @@ export function InstagramShareSheet({
         renderItem={({ item }) => {
           const otherEntry =
             item.type === "DIRECT"
-              ? Object.entries(item.userDetails || {}).find(([k]) => k !== currentUserId)
+              ? Object.entries(item.userDetails || {}).find(
+                  ([k]) => k !== currentUserId
+                )
               : null;
-          const displayName = item.type === "DIRECT" ? otherEntry?.[1]?.name : item.name;
-          const avatarUrl = item.type === "DIRECT" ? otherEntry?.[1]?.photo : item.photoUrl;
+          const displayName =
+            item.type === "DIRECT" ? otherEntry?.[1]?.name : item.name;
+          const avatarUrl =
+            item.type === "DIRECT" ? otherEntry?.[1]?.photo : item.photoUrl;
           const isChecked = selectedIds.includes(item.id);
 
           return (
@@ -239,7 +109,11 @@ export function InstagramShareSheet({
               onPress={() => toggleSelect(item.id)}
             >
               <Image
-                source={avatarUrl ? { uri: avatarUrl } : require("../../assets/icon.png")}
+                source={
+                  avatarUrl
+                    ? { uri: avatarUrl }
+                    : require("../../assets/icon.png")
+                }
                 style={styles.instaAvatar}
               />
               <View style={{ flex: 1 }}>
@@ -251,7 +125,12 @@ export function InstagramShareSheet({
                 </Text>
               </View>
 
-              <View style={[styles.checkCircle, isChecked && styles.checkCircleActive]}>
+              <View
+                style={[
+                  styles.checkCircle,
+                  isChecked && styles.checkCircleActive,
+                ]}
+              >
                 {isChecked && <Check color="#FFFFFF" size={14} />}
               </View>
             </TouchableOpacity>
@@ -277,34 +156,180 @@ export function InstagramShareSheet({
   );
 }
 
-// Pinch-to-Zoom Fullscreen PFP Viewer (Works with 2 fingers on Android & iOS)
-export function FullPfpModal({ visible, imageUrl, name, onClose, onEditPress = null }) {
+// Cross-platform 2-Finger Pinch-to-Zoom + Pan + Double-Tap Zoom PFP Viewer
+export function FullPfpModal({
+  visible,
+  imageUrl,
+  name,
+  onClose,
+  onEditPress = null,
+}) {
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const panAnim = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+
+  const currentScale = useRef(1);
+  const currentPan = useRef({ x: 0, y: 0 });
+  const initialPinchDist = useRef(0);
+  const initialPinchScale = useRef(1);
+  const lastPanTouch = useRef({ x: 0, y: 0 });
+  const lastTapRef = useRef(0);
+
+  const resetZoom = () => {
+    currentScale.current = 1;
+    currentPan.current = { x: 0, y: 0 };
+    Animated.parallel([
+      Animated.spring(scaleAnim, { toValue: 1, useNativeDriver: true }),
+      Animated.spring(panAnim, {
+        toValue: { x: 0, y: 0 },
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  const adjustZoomBy = (delta) => {
+    const next = Math.max(1, Math.min(4, currentScale.current + delta));
+    currentScale.current = next;
+    if (next === 1) {
+      resetZoom();
+    } else {
+      Animated.spring(scaleAnim, { toValue: next, useNativeDriver: true }).start();
+    }
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length === 2) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          initialPinchDist.current = Math.hypot(dx, dy) || 1;
+          initialPinchScale.current = currentScale.current;
+        } else if (touches.length === 1) {
+          lastPanTouch.current = {
+            x: touches[0].pageX,
+            y: touches[0].pageY,
+          };
+          const now = Date.now();
+          if (now - lastTapRef.current < 280) {
+            if (currentScale.current > 1.1) resetZoom();
+            else {
+              currentScale.current = 2.4;
+              Animated.spring(scaleAnim, {
+                toValue: 2.4,
+                useNativeDriver: true,
+              }).start();
+            }
+          }
+          lastTapRef.current = now;
+        }
+      },
+      onPanResponderMove: (evt) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length === 2) {
+          const dx = touches[0].pageX - touches[1].pageX;
+          const dy = touches[0].pageY - touches[1].pageY;
+          const dist = Math.hypot(dx, dy) || 1;
+          const nextScale = Math.max(
+            1,
+            Math.min(4.5, initialPinchScale.current * (dist / initialPinchDist.current))
+          );
+          currentScale.current = nextScale;
+          scaleAnim.setValue(nextScale);
+        } else if (touches.length === 1 && currentScale.current > 1.02) {
+          const dx = touches[0].pageX - lastPanTouch.current.x;
+          const dy = touches[0].pageY - lastPanTouch.current.y;
+          lastPanTouch.current = {
+            x: touches[0].pageX,
+            y: touches[0].pageY,
+          };
+          currentPan.current = {
+            x: currentPan.current.x + dx,
+            y: currentPan.current.y + dy,
+          };
+          panAnim.setValue(currentPan.current);
+        }
+      },
+      onPanResponderRelease: () => {
+        if (currentScale.current <= 1.03) {
+          resetZoom();
+        }
+      },
+    })
+  ).current;
+
   return (
-    <Modal visible={visible} transparent={false} animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => {
+        resetZoom();
+        onClose();
+      }}
+    >
       <View style={styles.pfpOverlay}>
         <View style={styles.pfpTopBar}>
           <Text style={styles.pfpName} numberOfLines={1}>
-            {name || "Profile Photo"}
+            {name || "Photo"}
           </Text>
-          <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
+          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
             {onEditPress && (
-              <TouchableOpacity onPress={onEditPress} style={styles.editPillBtn}>
+              <TouchableOpacity
+                onPress={() => {
+                  resetZoom();
+                  onEditPress();
+                }}
+                style={styles.editPillBtn}
+              >
                 <Edit3 color="#FFFFFF" size={15} />
-                <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>Edit</Text>
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}
+                >
+                  Edit
+                </Text>
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={onClose} style={styles.zoomBtn}>
-              <X color="#FFFFFF" size={24} />
+            <TouchableOpacity
+              onPress={() => adjustZoomBy(-0.6)}
+              style={styles.zoomBtn}
+            >
+              <ZoomOut color="#FFFFFF" size={20} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => adjustZoomBy(0.6)}
+              style={styles.zoomBtn}
+            >
+              <ZoomIn color="#FFFFFF" size={20} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                resetZoom();
+                onClose();
+              }}
+              style={styles.zoomBtn}
+            >
+              <X color="#FFFFFF" size={22} />
             </TouchableOpacity>
           </View>
         </View>
 
-        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+        <View style={styles.pfpGestureStage} {...panResponder.panHandlers}>
           {imageUrl ? (
-            <PinchZoomImage
-              uri={imageUrl}
-              width={SCREEN_WIDTH}
-              height={SCREEN_HEIGHT * 0.8}
+            <Animated.Image
+              source={{ uri: imageUrl }}
+              style={{
+                width: SCREEN_WIDTH,
+                height: SCREEN_HEIGHT * 0.74,
+                transform: [
+                  { translateX: panAnim.x },
+                  { translateY: panAnim.y },
+                  { scale: scaleAnim },
+                ],
+              }}
+              resizeMode="contain"
             />
           ) : null}
         </View>
@@ -323,7 +348,12 @@ export function ConfirmModal({
   danger = false,
 }) {
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onCancel}
+    >
       <View style={styles.confirmOverlay}>
         <View style={styles.confirmCard}>
           <Text style={styles.confirmTitle}>{title}</Text>
@@ -346,7 +376,11 @@ export function ConfirmModal({
 }
 
 const styles = StyleSheet.create({
-  sheetOverlay: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.75)" },
+  sheetOverlay: {
+    flex: 1,
+    justifyContent: "flex-end",
+    backgroundColor: "rgba(0,0,0,0.75)",
+  },
   sheetBackdrop: { flex: 1 },
   sheetContainer: {
     height: SCREEN_HEIGHT * 0.56,
@@ -386,7 +420,13 @@ const styles = StyleSheet.create({
     borderBottomColor: "#0F172A",
     gap: 12,
   },
-  instaAvatar: { width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: "#1E293B" },
+  instaAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
   instaName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
   instaSub: { color: "#64748B", fontSize: 11, marginTop: 1 },
   checkCircle: {
@@ -428,6 +468,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#0B111A",
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
+    zIndex: 20,
   },
   pfpName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700", flex: 1 },
   editPillBtn: {
@@ -440,6 +481,12 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   zoomBtn: { padding: 6 },
+  pfpGestureStage: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    overflow: "hidden",
+  },
   confirmOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.82)",
@@ -455,8 +502,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  confirmTitle: { color: "#FFFFFF", fontSize: 18, fontWeight: "700", marginBottom: 8 },
-  confirmMsg: { color: "#94A3B8", fontSize: 14, marginBottom: 20, lineHeight: 20 },
+  confirmTitle: {
+    color: "#FFFFFF",
+    fontSize: 18,
+    fontWeight: "700",
+    marginBottom: 8,
+  },
+  confirmMsg: {
+    color: "#94A3B8",
+    fontSize: 14,
+    marginBottom: 20,
+    lineHeight: 20,
+  },
   confirmRow: { flexDirection: "row", gap: 10 },
   cancelBtn: {
     flex: 1,
