@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
 import { Swipeable } from "react-native-gesture-handler";
 import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system";
+import * as MediaLibrary from "expo-media-library";
 import * as Haptics from "expo-haptics";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Svg, { Path } from "react-native-svg";
@@ -37,7 +38,6 @@ import {
   X,
   MoreHorizontal,
   MessageSquare,
-  Palette,
 } from "lucide-react-native";
 import {
   collection,
@@ -61,7 +61,11 @@ import {
   ConfirmModal,
 } from "../components/BottomSheetModal";
 import ChatWallpaperSvg from "../components/ChatWallpaperSvg";
-import MediaEditorModal from "../components/MediaEditorModal";
+import MediaEditorModal, {
+  WhatsAppCameraModal,
+  WhatsAppGalleryModal,
+  FullscreenImageViewerModal,
+} from "../components/MediaEditorModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
 const CHAT_THEMES = [
@@ -110,6 +114,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [chatMeta, setChatMeta] = useState(null);
   const [otherUserLive, setOtherUserLive] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [pendingMessages, setPendingMessages] = useState([]); // Instant "Sending..." items
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState(null);
 
@@ -133,6 +138,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const attachRotate = useRef(new Animated.Value(0)).current;
   const attachSlide = useRef(new Animated.Value(0)).current;
 
+  // WhatsApp Camera, Multi-Select Gallery & Editor Modals
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [editorBase64, setEditorBase64] = useState(null);
+
+  // Fullscreen Image Viewer (ONLY Image + 3-Dots [Save, Delete for me, Unsend] + Pinch Zoom + Swipe)
+  const [viewerState, setViewerState] = useState({ visible: false, index: 0 });
+
   // 3-Dots Quick Settings Sheet & Top-Bar Full Chat Details Modal
   const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -143,9 +156,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [commentMsg, setCommentMsg] = useState(null);
   const [commentsList, setCommentsList] = useState([]);
   const [commentInput, setCommentInput] = useState("");
-
-  // Media Editor
-  const [editorBase64, setEditorBase64] = useState(null);
 
   // Forward Sheet, Stickers, Syllabus Link, PFP Viewer
   const [forwardMessages, setForwardMessages] = useState([]);
@@ -162,18 +172,40 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
   const themeColor = chatMeta?.themeColor || "#0084FF";
 
-  // Community posting permissions: admin or specialAdmins selected during creation
   const specialPosters = chatMeta?.specialAdmins || [adminId];
   const isCommunityReadOnly =
     type === "COMMUNITY" &&
     adminId !== currentUser.firebaseUid &&
     !specialPosters.includes(currentUser.firebaseUid);
 
+  const visibleMessages = useMemo(() => {
+    const confirmed = messages.filter(
+      (m) => !m.deletedFor?.[currentUser.firebaseUid]
+    );
+    return [...confirmed, ...pendingMessages];
+  }, [messages, pendingMessages, currentUser.firebaseUid]);
+
   const isMultiSelectMode = selectedIds.length > 0;
   const singleSelectedMsg =
     selectedIds.length === 1
-      ? messages.find((m) => m.id === selectedIds[0])
+      ? visibleMessages.find((m) => m.id === selectedIds[0])
       : null;
+
+  // All chat images flattened for smooth swipe browsing in FullscreenImageViewerModal
+  const allChatViewerImages = useMemo(() => {
+    const out = [];
+    visibleMessages.forEach((m) => {
+      if (m.bookId) return;
+      if (m.imageUrls && m.imageUrls.length > 0) {
+        m.imageUrls.forEach((u) => {
+          out.push({ id: m.id, url: u, senderId: m.senderId });
+        });
+      } else if (m.imageUrl) {
+        out.push({ id: m.id, url: m.imageUrl, senderId: m.senderId });
+      }
+    });
+    return out;
+  }, [visibleMessages]);
 
   useEffect(() => {
     AsyncStorage.getItem(DEFAULT_REACT_STORAGE_KEY).then((val) => {
@@ -206,7 +238,11 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       orderBy("createdAt", "asc")
     );
     return onSnapshot(q, (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        status: "sent",
+        ...d.data(),
+      }));
       setMessages(list);
 
       updateDoc(doc(db, "chats", chatId), {
@@ -230,7 +266,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   }, [chatId, isAtBottom]);
 
-  // Listen to comments when a community post's comment sheet is open
   useEffect(() => {
     if (!commentMsg) return;
     const q = query(
@@ -271,12 +306,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     Animated.parallel([
       Animated.timing(attachRotate, {
         toValue: next ? 1 : 0,
-        duration: 220,
+        duration: 200,
         useNativeDriver: true,
       }),
       Animated.timing(attachSlide, {
         toValue: next ? 1 : 0,
-        duration: 220,
+        duration: 200,
         useNativeDriver: true,
       }),
     ]).start();
@@ -287,12 +322,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     Animated.parallel([
       Animated.timing(attachRotate, {
         toValue: 0,
-        duration: 180,
+        duration: 160,
         useNativeDriver: true,
       }),
       Animated.timing(attachSlide, {
         toValue: 0,
-        duration: 180,
+        duration: 160,
         useNativeDriver: true,
       }),
     ]).start();
@@ -305,7 +340,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
   const attachTranslateY = attachSlide.interpolate({
     inputRange: [0, 1],
-    outputRange: [24, 0],
+    outputRange: [20, 0],
   });
 
   const handleTyping = (val) => {
@@ -333,53 +368,172 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), updates).catch(() => {});
   };
 
-  const sendMessage = async (extra = {}) => {
-    if (
-      !text.trim() &&
-      !extra.imageUrl &&
-      !extra.imageUrls?.length &&
-      !extra.stickerUrl &&
-      !extra.inviteChatId &&
-      !extra.bookId
-    )
-      return;
+  // Instant optimistic send helper ("Sending..." -> "Sent")
+  const sendWithOptimisticStatus = async ({
+    localPreviewPayload,
+    uploadFn,
+    previewText,
+  }) => {
+    const tempId = `pending_${Date.now()}_${Math.random()}`;
+    const currentReply = replyTo
+      ? {
+          id: replyTo.id,
+          text: replyTo.text || "Media",
+          senderName: replyTo.senderName,
+        }
+      : null;
 
-    await addDoc(collection(db, "chats", chatId, "messages"), {
-      text: extra.caption !== undefined ? extra.caption : text.trim(),
+    const tempMsg = {
+      id: tempId,
       senderId: currentUser.firebaseUid,
       senderName: currentUser.username,
       senderPhoto: currentUser.photoUrl,
-      replyTo: replyTo
-        ? {
-            id: replyTo.id,
-            text: replyTo.text || "Media",
-            senderName: replyTo.senderName,
-          }
-        : null,
+      replyTo: currentReply,
       reactions: {},
-      viewLimit: extra.viewLimit || 0,
+      viewLimit: 0,
       viewedBy: {},
       commentCount: 0,
       pinned: false,
       createdAt: Date.now(),
-      ...extra,
-    });
+      status: "sending",
+      ...localPreviewPayload,
+    };
 
-    const preview = extra.stickerUrl
-      ? "Sent a sticker"
-      : extra.imageUrls?.length
-      ? `Sent ${extra.imageUrls.length} photos`
-      : extra.imageUrl
-      ? extra.viewLimit
-        ? `Sent a View-${extra.viewLimit}x photo`
-        : "Sent a photo"
-      : extra.bookId
-      ? `Shared book: ${extra.bookTitle}`
-      : text.trim();
-    await bumpMeta(preview);
+    setPendingMessages((prev) => [...prev, tempMsg]);
     setText("");
     setReplyTo(null);
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 80);
+    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 60);
+
+    try {
+      const uploadedFields = uploadFn ? await uploadFn() : {};
+      await addDoc(collection(db, "chats", chatId, "messages"), {
+        text: tempMsg.text || "",
+        senderId: currentUser.firebaseUid,
+        senderName: currentUser.username,
+        senderPhoto: currentUser.photoUrl,
+        replyTo: currentReply,
+        reactions: {},
+        viewLimit: tempMsg.viewLimit || 0,
+        viewedBy: {},
+        commentCount: 0,
+        pinned: false,
+        createdAt: Date.now(),
+        ...localPreviewPayload,
+        ...uploadedFields,
+      });
+      await bumpMeta(previewText);
+    } finally {
+      setPendingMessages((prev) => prev.filter((p) => p.id !== tempId));
+    }
+  };
+
+  const sendTextOrSticker = async (extra = {}) => {
+    const clean = text.trim();
+    if (!clean && !extra.stickerUrl) return;
+    await sendWithOptimisticStatus({
+      localPreviewPayload: { text: clean, ...extra },
+      previewText: extra.stickerUrl ? "Sent a sticker" : clean,
+    });
+  };
+
+  // From WhatsAppGalleryModal (1 or multiple images)
+  const handleSendGalleryAssets = async (assets, { caption, viewLimit }) => {
+    setGalleryOpen(false);
+    const localUris = assets.map((a) => a.uri);
+
+    await sendWithOptimisticStatus({
+      localPreviewPayload: {
+        text: caption || "",
+        imageUrl: localUris[0],
+        imageUrls: localUris.length > 1 ? localUris : null,
+        viewLimit: viewLimit || 0,
+      },
+      previewText:
+        localUris.length > 1
+          ? `Sent ${localUris.length} photos`
+          : viewLimit
+          ? `Sent a View-${viewLimit}x photo`
+          : "Sent a photo",
+      uploadFn: async () => {
+        const uploadedUrls = [];
+        for (const a of assets) {
+          const u = await uploadImageToHost(a.uri);
+          uploadedUrls.push(u);
+        }
+        return {
+          imageUrl: uploadedUrls[0],
+          imageUrls: uploadedUrls.length > 1 ? uploadedUrls : null,
+        };
+      },
+    });
+  };
+
+  // From MediaEditorModal (edited photo with doodle / text / stickers / viewLimit)
+  const handleEditedMediaSend = async (dataUrl, { caption, viewLimit }) => {
+    setEditorBase64(null);
+    await sendWithOptimisticStatus({
+      localPreviewPayload: {
+        text: caption || "",
+        imageUrl: dataUrl,
+        viewLimit: viewLimit || 0,
+      },
+      previewText: viewLimit ? `Sent a View-${viewLimit}x photo` : "Sent a photo",
+      uploadFn: async () => {
+        const remoteUrl = await uploadImageToHost(dataUrl, true);
+        return { imageUrl: remoteUrl };
+      },
+    });
+  };
+
+  // Clicking an image in chat opens FullscreenImageViewerModal
+  const handleOpenImageViewer = async (msg, clickedUrl) => {
+    if (isMultiSelectMode) {
+      toggleMessageSelection(msg.id);
+      return;
+    }
+
+    const views = msg.viewedBy?.[currentUser.firebaseUid] || 0;
+    if (msg.viewLimit > 0 && msg.senderId !== currentUser.firebaseUid) {
+      if (views >= msg.viewLimit) return;
+      await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
+        [`viewedBy.${currentUser.firebaseUid}`]: views + 1,
+      }).catch(() => {});
+    }
+
+    const targetUrl = clickedUrl || msg.imageUrl;
+    const foundIdx = allChatViewerImages.findIndex(
+      (x) => x.id === msg.id && x.url === targetUrl
+    );
+    setViewerState({
+      visible: true,
+      index: foundIdx >= 0 ? foundIdx : 0,
+    });
+  };
+
+  const handleViewerSaveImage = async (item) => {
+    if (!item?.url) return;
+    try {
+      const fileUri = FileSystem.documentDirectory + `educhat_${Date.now()}.jpg`;
+      const { uri } = await FileSystem.downloadAsync(item.url, fileUri);
+      const { status } = await MediaLibrary.requestPermissionsAsync();
+      if (status === "granted") {
+        await MediaLibrary.createAssetAsync(uri);
+      }
+    } catch {}
+  };
+
+  const handleViewerDeleteForMe = async (item) => {
+    if (!item?.id || item.id.startsWith("pending_")) return;
+    await updateDoc(doc(db, "chats", chatId, "messages", item.id), {
+      [`deletedFor.${currentUser.firebaseUid}`]: true,
+    }).catch(() => {});
+  };
+
+  const handleViewerUnsend = async (item) => {
+    if (!item?.id || item.id.startsWith("pending_")) return;
+    await deleteDoc(doc(db, "chats", chatId, "messages", item.id)).catch(
+      () => {}
+    );
   };
 
   const postCommunityComment = async () => {
@@ -401,6 +555,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const toggleMessageSelection = (msgId) => {
+    if (msgId.startsWith("pending_")) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedIds((prev) =>
       prev.includes(msgId) ? prev.filter((x) => x !== msgId) : [...prev, msgId]
@@ -415,7 +570,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     }
   };
 
-  // Double-tap to ADD default reaction OR REMOVE reaction if already reacted
   const handleBubblePress = async (msg) => {
     if (isMultiSelectMode) {
       toggleMessageSelection(msg.id);
@@ -428,9 +582,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       const existingReaction = msg.reactions?.[currentUser.firebaseUid];
       if (existingReaction) {
-        await applyReaction(msg, null); // Double-tap removes existing reaction
+        await applyReaction(msg, null);
       } else {
-        await applyReaction(msg, defaultDoubleTapEmoji); // Double-tap adds chosen default emoji
+        await applyReaction(msg, defaultDoubleTapEmoji);
       }
     } else {
       lastTapMap.current[msg.id] = now;
@@ -438,7 +592,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const applyReaction = async (msg, emoji) => {
-    if (!msg) return;
+    if (!msg || msg.id.startsWith("pending_")) return;
     await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
       [`reactions.${currentUser.firebaseUid}`]: emoji,
     });
@@ -456,83 +610,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     setDefaultDoubleTapEmoji(emoji);
     await AsyncStorage.setItem(DEFAULT_REACT_STORAGE_KEY, emoji);
     setEmojiPickerMode(null);
-  };
-
-  // Clicking image in chat opens Editing Menu automatically
-  const openImageUrlInEditor = async (msg, specificUrl) => {
-    if (isMultiSelectMode) {
-      toggleMessageSelection(msg.id);
-      return;
-    }
-    const targetUrl = specificUrl || msg.imageUrl;
-    if (!targetUrl) return;
-
-    const views = msg.viewedBy?.[currentUser.firebaseUid] || 0;
-    if (msg.viewLimit > 0 && msg.senderId !== currentUser.firebaseUid) {
-      if (views >= msg.viewLimit) return;
-      await updateDoc(doc(db, "chats", chatId, "messages", msg.id), {
-        [`viewedBy.${currentUser.firebaseUid}`]: views + 1,
-      });
-    }
-    try {
-      const localPath = FileSystem.cacheDirectory + `edit_${Date.now()}.jpg`;
-      const { uri } = await FileSystem.downloadAsync(targetUrl, localPath);
-      const b64 = await FileSystem.readAsStringAsync(uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      setEditorBase64(b64);
-    } catch {
-      setPfpModal({ visible: true, url: targetUrl, name: msg.senderName });
-    }
-  };
-
-  // Pick single image for editor OR multiple images to send directly (no borders)
-  const handlePickMultipleImages = async () => {
-    closeAttachMenu();
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsMultipleSelection: true,
-      selectionLimit: 10,
-      quality: 0.8,
-    });
-    if (res.canceled || !res.assets?.length) return;
-
-    if (res.assets.length === 1) {
-      const b64 = await FileSystem.readAsStringAsync(res.assets[0].uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      setEditorBase64(b64);
-    } else {
-      const uploadedUrls = [];
-      for (const asset of res.assets) {
-        const u = await uploadImageToHost(asset.uri);
-        uploadedUrls.push(u);
-      }
-      await sendMessage({
-        imageUrls: uploadedUrls,
-        imageUrl: uploadedUrls[0],
-      });
-    }
-  };
-
-  const handleCaptureCamera = async () => {
-    closeAttachMenu();
-    const res = await ImagePicker.launchCameraAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.8,
-    });
-    if (!res.canceled && res.assets?.[0]?.uri) {
-      const b64 = await FileSystem.readAsStringAsync(res.assets[0].uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      setEditorBase64(b64);
-    }
-  };
-
-  const handleEditedMediaSend = async (dataUrl, { caption, viewLimit }) => {
-    const url = await uploadImageToHost(dataUrl, true);
-    await sendMessage({ imageUrl: url, caption, viewLimit });
-    setEditorBase64(null);
   };
 
   const handleForwardToSelectedChats = async (chosenChats) => {
@@ -624,30 +701,26 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       ? formatLastOnline(otherUserLive.lastActive)
       : type;
 
-  const pinnedMessages = messages.filter((m) => m.pinned);
+  const pinnedMessages = visibleMessages.filter((m) => m.pinned);
   const linkedSyllabusItems = allSyllabus.filter((s) =>
     (chatMeta?.linkedSyllabusIds || []).includes(s.id)
   );
 
-  const sharedMedia = messages.filter(
+  const sharedMedia = visibleMessages.filter(
     (m) => m.imageUrl && !m.bookId && (!m.viewLimit || m.viewLimit === 0)
   );
-  const sharedLinks = messages.filter((m) => (m.text || "").includes("http"));
-  const sharedBooks = messages.filter((m) => m.bookId);
+  const sharedLinks = visibleMessages.filter((m) =>
+    (m.text || "").includes("http")
+  );
+  const sharedBooks = visibleMessages.filter((m) => m.bookId);
 
-  const lastMsg = messages[messages.length - 1];
   const otherSeenTs = otherUid ? chatMeta?.seenBy?.[otherUid] : 0;
-  const showSeenUnderLast =
-    lastMsg &&
-    lastMsg.senderId === currentUser.firebaseUid &&
-    otherSeenTs &&
-    otherSeenTs >= lastMsg.createdAt;
 
   return (
     <View style={styles.container}>
       <ChatWallpaperSvg />
 
-      {/* Top Bar: User PFP + Online-Only Dot + Last Seen | Clicking Top Bar -> Chat Details | Clicking 3-Dots -> Quick Settings */}
+      {/* Top Bar */}
       {isMultiSelectMode ? (
         <View style={[styles.selectHeader, { borderBottomColor: themeColor }]}>
           <TouchableOpacity
@@ -689,7 +762,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             )}
             <TouchableOpacity
               onPress={() => {
-                const msgs = messages.filter((m) =>
+                const msgs = visibleMessages.filter((m) =>
                   selectedIds.includes(m.id)
                 );
                 setForwardMessages(msgs);
@@ -711,7 +784,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             <ArrowLeft color="#FFFFFF" size={22} />
           </TouchableOpacity>
 
-          {/* Clicking Top Bar Opens Chat Details & Media Screen */}
           <TouchableOpacity
             style={styles.headerProfileTap}
             onPress={() => setInfoOpen(true)}
@@ -738,7 +810,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
           </TouchableOpacity>
 
-          {/* Clicking 3-Dots Opens Quick Settings Menu (Pin, Mute, Theme, Default Reaction) */}
           <TouchableOpacity
             style={styles.headerIconBtn}
             onPress={() => setDotsMenuOpen(true)}
@@ -807,7 +878,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {/* Messages List */}
       <FlatList
         ref={flatListRef}
-        data={messages}
+        data={visibleMessages}
         keyExtractor={(item) => item.id}
         contentContainerStyle={{ padding: 14, paddingBottom: 24 }}
         onScroll={(e) => {
@@ -823,6 +894,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         renderItem={({ item, index }) => {
           const isMe = item.senderId === currentUser.firebaseUid;
           const isSelected = selectedIds.includes(item.id);
+          const isPending = item.status === "sending";
           const reactionValues = Object.values(item.reactions || {}).filter(
             Boolean
           );
@@ -833,8 +905,18 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           const multiImgs =
             item.imageUrls && item.imageUrls.length > 1 ? item.imageUrls : null;
 
+          const isLastMessage = index === visibleMessages.length - 1;
+          const isSeenByOther =
+            !isPending &&
+            isMe &&
+            otherSeenTs &&
+            otherSeenTs >= item.createdAt;
+
           return (
             <Swipeable
+              activeOffsetX={[-20, 20]}
+              failOffsetY={[-12, 12]}
+              friction={1.6}
               renderLeftActions={() => (
                 <View style={styles.swipeIcon}>
                   <Reply color={themeColor} size={20} />
@@ -922,7 +1004,11 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                           borderWidth: 0,
                           padding: 2,
                         },
-                        (multiImgs || (item.imageUrl && !item.text && !item.viewLimit && !item.bookId)) && {
+                        (multiImgs ||
+                          (item.imageUrl &&
+                            !item.text &&
+                            !item.viewLimit &&
+                            !item.bookId)) && {
                           padding: 0,
                           overflow: "hidden",
                           borderWidth: 0,
@@ -1011,7 +1097,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         </TouchableOpacity>
                       )}
 
-                      {/* Multiple Borderless Images Grid */}
                       {multiImgs ? (
                         <View style={styles.multiImgGrid}>
                           {multiImgs.map((u, idx) => (
@@ -1021,7 +1106,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               onLongPress={() =>
                                 toggleMessageSelection(item.id)
                               }
-                              onPress={() => openImageUrlInEditor(item, u)}
+                              onPress={() => handleOpenImageViewer(item, u)}
                             >
                               <Image
                                 source={{ uri: u }}
@@ -1034,7 +1119,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         item.imageUrl &&
                         !item.bookId &&
                         (item.viewLimit > 0 ? (
-                          /* Instagram-Style View Once / View Twice Capsule UI */
                           <TouchableOpacity
                             style={[
                               styles.instaViewOnceCapsule,
@@ -1042,7 +1126,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                             ]}
                             onLongPress={() => toggleMessageSelection(item.id)}
                             onPress={() =>
-                              openImageUrlInEditor(item, item.imageUrl)
+                              handleOpenImageViewer(item, item.imageUrl)
                             }
                             disabled={isExpired}
                           >
@@ -1072,11 +1156,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                             </Text>
                           </TouchableOpacity>
                         ) : (
-                          /* Single Borderless Image (Click opens Editor automatically) */
                           <TouchableOpacity
                             onLongPress={() => toggleMessageSelection(item.id)}
                             onPress={() =>
-                              openImageUrlInEditor(item, item.imageUrl)
+                              handleOpenImageViewer(item, item.imageUrl)
                             }
                           >
                             <Image
@@ -1091,8 +1174,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         <Text style={styles.msgText}>{item.text}</Text>
                       ) : null}
 
-                      {/* Community Comment Button on Broadcast Messages */}
-                      {type === "COMMUNITY" && (
+                      {type === "COMMUNITY" && !isPending && (
                         <TouchableOpacity
                           style={styles.commentTriggerRow}
                           onPress={() => setCommentMsg(item)}
@@ -1105,7 +1187,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       )}
                     </View>
 
-                    {/* Instagram-Style Overlapping Reaction Bubble */}
                     {reactionValues.length > 0 && (
                       <TouchableOpacity
                         onPress={() => applyReaction(item, null)}
@@ -1121,12 +1202,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         </Text>
                       </TouchableOpacity>
                     )}
+
+                    {/* Instant Sending... -> Sent / Seen Status Label */}
+                    {isMe && (isPending || isLastMessage) && (
+                      <Text
+                        style={[
+                          styles.statusReceiptLabel,
+                          isPending && { color: themeColor },
+                        ]}
+                      >
+                        {isPending
+                          ? "Sending..."
+                          : isSeenByOther
+                          ? "Seen"
+                          : "Sent"}
+                      </Text>
+                    )}
                   </View>
                 </TouchableOpacity>
-
-                {index === messages.length - 1 && showSeenUnderLast && (
-                  <Text style={styles.seenLabel}>Seen</Text>
-                )}
               </View>
             </Swipeable>
           );
@@ -1161,7 +1254,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Slide-Up Options Floating Above Rotating + Icon */}
+      {/* Fixed Slide-Up Options Above Rotating + Icon (Zero stray text / touch leaks) */}
       {attachMenuOpen && !isCommunityReadOnly && (
         <Animated.View
           style={[
@@ -1174,7 +1267,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         >
           <TouchableOpacity
             style={styles.attachOptionRow}
-            onPress={handleCaptureCamera}
+            onPress={() => {
+              closeAttachMenu();
+              setCameraOpen(true);
+            }}
           >
             <Camera color={themeColor} size={18} />
             <Text style={styles.attachOptionText}>Camera</Text>
@@ -1182,14 +1278,20 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
           <TouchableOpacity
             style={styles.attachOptionRow}
-            onPress={handlePickMultipleImages}
+            onPress={() => {
+              closeAttachMenu();
+              setGalleryOpen(true);
+            }}
           >
             <ImageIcon color={themeColor} size={18} />
-            <Text style={styles.attachOptionText}>Gallery (Multi-Photo)</Text>
+            <Text style={styles.attachOptionText}>Gallery</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={styles.attachOptionRow}
+            style={[
+              styles.attachOptionRow,
+              type !== "COMMUNITY" && { borderBottomWidth: 0 },
+            ]}
             onPress={() => {
               closeAttachMenu();
               setStickerSheetOpen(true);
@@ -1214,7 +1316,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </Animated.View>
       )}
 
-      {/* Bottom Input Bar with Rotating + Icon */}
+      {/* Bottom Input Bar */}
       {isCommunityReadOnly ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
@@ -1250,14 +1352,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
           <TouchableOpacity
             style={[styles.sendBtn, { backgroundColor: themeColor }]}
-            onPress={() => sendMessage()}
+            onPress={() => sendTextOrSticker()}
           >
             <CustomSendSvg />
           </TouchableOpacity>
         </View>
       )}
 
-      {/* 3-Dots Quick Chat Settings Sheet */}
+      {/* 3-Dots Quick Chat Settings Sheet (ONLY place for Change Double-Tap Reaction Emoji) */}
       <HalfBottomSheet
         visible={dotsMenuOpen}
         onClose={() => setDotsMenuOpen(false)}
@@ -1322,7 +1424,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </TouchableOpacity>
       </HalfBottomSheet>
 
-      {/* Hardcoded Full Emoji Picker (For Reactions OR Setting Default Double-Tap Emoji) */}
+      {/* Hardcoded Full Emoji Picker */}
       <HalfBottomSheet
         visible={!!emojiPickerMode}
         onClose={() => setEmojiPickerMode(null)}
@@ -1429,7 +1531,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       >
         <View style={styles.infoContainer}>
           <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
-            {/* Curved Rounded-Corner Theme Hero Card */}
             <View
               style={[
                 styles.infoCurvedHero,
@@ -1475,7 +1576,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
 
             <View style={{ paddingHorizontal: 18, paddingTop: 18 }}>
-              {/* Custom Chat Themes Picker */}
               <Text style={styles.settingGroupLabel}>CUSTOM CHAT THEME</Text>
               <ScrollView
                 horizontal
@@ -1510,7 +1610,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 ))}
               </ScrollView>
 
-              {/* Quick Settings Row */}
               <View style={styles.settingsRow}>
                 <TouchableOpacity
                   style={styles.settingChip}
@@ -1545,18 +1644,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       : "Pin"}
                   </Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.settingChip}
-                  onPress={() => setEmojiPickerMode("DEFAULT_SETTING")}
-                >
-                  <Text style={{ fontSize: 16 }}>
-                    {defaultDoubleTapEmoji}
-                  </Text>
-                  <Text style={styles.settingChipText}>Tap React</Text>
-                </TouchableOpacity>
               </View>
 
-              {/* Shared Media / Links / Books Tabs */}
               <View style={styles.sharedTabs}>
                 {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
                   <TouchableOpacity
@@ -1587,7 +1676,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         style={{ flex: 1 }}
                         onPress={() => {
                           setInfoOpen(false);
-                          openImageUrlInEditor(m, m.imageUrl);
+                          handleOpenImageViewer(m, m.imageUrl);
                         }}
                       >
                         <Image
@@ -1669,11 +1758,57 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onCancel={() => setMediaToDelete(null)}
       />
 
+      {/* WhatsApp Camera Modal */}
+      <WhatsAppCameraModal
+        visible={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCaptured={(b64) => {
+          setCameraOpen(false);
+          setEditorBase64(b64);
+        }}
+        onOpenGallery={() => {
+          setCameraOpen(false);
+          setGalleryOpen(true);
+        }}
+      />
+
+      {/* WhatsApp Multi-Select Gallery Grid Modal */}
+      <WhatsAppGalleryModal
+        visible={galleryOpen}
+        onClose={() => setGalleryOpen(false)}
+        onSendAssets={handleSendGalleryAssets}
+        onEditSingleAsset={async (asset) => {
+          setGalleryOpen(false);
+          try {
+            const info = await MediaLibrary.getAssetInfoAsync(asset.id);
+            const localUri = info.localUri || asset.uri;
+            const b64 = await FileSystem.readAsStringAsync(localUri, {
+              encoding: FileSystem.EncodingType.Base64,
+            });
+            setEditorBase64(b64);
+          } catch {}
+        }}
+      />
+
+      {/* WhatsApp Image & Note Editor Modal */}
       <MediaEditorModal
         visible={!!editorBase64}
         base64Image={editorBase64}
+        recipientName={title}
         onClose={() => setEditorBase64(null)}
         onSend={handleEditedMediaSend}
+      />
+
+      {/* Clean Fullscreen Image Viewer (ONLY Image + 3 Dots [Save, Delete for me, Unsend] + Zoom + Swipe) */}
+      <FullscreenImageViewerModal
+        visible={viewerState.visible}
+        images={allChatViewerImages}
+        initialIndex={viewerState.index}
+        currentUserId={currentUser.firebaseUid}
+        onClose={() => setViewerState({ visible: false, index: 0 })}
+        onSaveImage={handleViewerSaveImage}
+        onDeleteForMe={handleViewerDeleteForMe}
+        onUnsend={handleViewerUnsend}
       />
 
       <InstagramShareSheet
@@ -1754,8 +1889,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                       <TouchableOpacity
                         key={idx}
                         onPress={() => {
-                          sendMessage({ stickerUrl: url });
                           setStickerSheetOpen(false);
+                          sendTextOrSticker({ stickerUrl: url });
                         }}
                       >
                         <Image
@@ -1946,11 +2081,7 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     marginRight: 2,
   },
-  msgAvatar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-  },
+  msgAvatar: { width: 32, height: 32, borderRadius: 16 },
   bubble: {
     paddingHorizontal: 14,
     paddingVertical: 11,
@@ -2050,11 +2181,12 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     marginTop: -10,
   },
-  seenLabel: {
+  statusReceiptLabel: {
     color: "#64748B",
     fontSize: 11,
+    fontWeight: "700",
     alignSelf: "flex-end",
-    marginTop: 2,
+    marginTop: 3,
     marginRight: 4,
   },
   jumpDownBtn: {
@@ -2097,7 +2229,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 12,
     bottom: 72,
-    width: 215,
+    width: 190,
     backgroundColor: "#0B111A",
     borderRadius: 16,
     borderWidth: 1,
