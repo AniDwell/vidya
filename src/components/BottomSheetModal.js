@@ -1,10 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, Image, StyleSheet, Dimensions
+  View, Text, Modal, TouchableOpacity, Image, ScrollView, StyleSheet, Dimensions
 } from "react-native";
-import { X } from "lucide-react-native";
+import { X, ZoomIn, ZoomOut } from "lucide-react-native";
 
-const { height: SCREEN_HEIGHT } = Dimensions.get("window");
+const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get("window");
 
 export function HalfBottomSheet({ visible, onClose, title, children }) {
   return (
@@ -27,16 +27,40 @@ export function HalfBottomSheet({ visible, onClose, title, children }) {
 }
 
 export function FullPfpModal({ visible, imageUrl, name, onClose }) {
+  const [scale, setScale] = useState(1);
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.pfpOverlay}>
-        <TouchableOpacity style={styles.pfpClose} onPress={onClose}>
-          <X color="#FFFFFF" size={26} />
-        </TouchableOpacity>
-        {name ? <Text style={styles.pfpName}>{name}</Text> : null}
-        {imageUrl ? (
-          <Image source={{ uri: imageUrl }} style={styles.pfpFull} resizeMode="contain" />
-        ) : null}
+        <View style={styles.pfpTopBar}>
+          <Text style={styles.pfpName} numberOfLines={1}>{name || "Photo"}</Text>
+          <View style={{ flexDirection: "row", gap: 10 }}>
+            <TouchableOpacity onPress={() => setScale((s) => Math.max(1, s - 0.5))} style={styles.zoomBtn}>
+              <ZoomOut color="#FFFFFF" size={20} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setScale((s) => Math.min(3, s + 0.5))} style={styles.zoomBtn}>
+              <ZoomIn color="#FFFFFF" size={20} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => { setScale(1); onClose(); }} style={styles.zoomBtn}>
+              <X color="#FFFFFF" size={22} />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <ScrollView
+          maximumZoomScale={3.5}
+          minimumZoomScale={1}
+          contentContainerStyle={styles.pfpScroll}
+          horizontal={scale > 1}
+        >
+          {imageUrl ? (
+            <Image
+              source={{ uri: imageUrl }}
+              style={{ width: SCREEN_WIDTH * scale, height: SCREEN_HEIGHT * 0.72 * scale }}
+              resizeMode="contain"
+            />
+          ) : null}
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -99,16 +123,21 @@ const styles = StyleSheet.create({
   },
   sheetTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
   closeBtn: { padding: 4 },
-  pfpOverlay: {
-    flex: 1,
-    backgroundColor: "#000000",
-    justifyContent: "center",
+  pfpOverlay: { flex: 1, backgroundColor: "#000000" },
+  pfpTopBar: {
+    paddingTop: 48,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
-    padding: 20,
+    backgroundColor: "#0B111A",
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
-  pfpClose: { position: "absolute", top: 48, right: 20, zIndex: 10, padding: 8 },
-  pfpName: { position: "absolute", top: 52, left: 20, color: "#FFFFFF", fontSize: 18, fontWeight: "700" },
-  pfpFull: { width: "100%", height: "75%" },
+  pfpName: { color: "#FFFFFF", fontSize: 16, fontWeight: "700", flex: 1 },
+  zoomBtn: { padding: 6 },
+  pfpScroll: { flexGrow: 1, justifyContent: "center", alignItems: "center" },
   confirmOverlay: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.82)",
