@@ -3,11 +3,11 @@ import {
   View,
   Text,
   TextInput,
-  FlatList,
   ScrollView,
   TouchableOpacity,
   Image,
   Modal,
+  Animated,
   StyleSheet,
 } from "react-native";
 import {
@@ -21,12 +21,14 @@ import {
   BellOff,
   FolderInput,
   Trash2,
-  LayoutGrid,
   Check,
   CheckCheck,
   X,
+  ArrowLeft,
+  Image as ImageIcon,
+  ShieldCheck,
 } from "lucide-react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import { CameraView, Camera, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from "expo-image-picker";
 import * as Haptics from "expo-haptics";
 import * as Notifications from "expo-notifications";
@@ -59,36 +61,44 @@ const formatMsgTime = (ts) => {
   return `${String(hrs).padStart(2, "0")}:${mins} ${ampm}`;
 };
 
-export default function HomeScreen({ currentUser, navigation, filterType = "ALL" }) {
+export default function HomeScreen({ currentUser, navigation }) {
   const [chats, setChats] = useState([]);
   const [usersMap, setUsersMap] = useState({});
-  const [activeTab, setActiveTab] = useState(
-    filterType === "COMMUNITY" ? "GROUP" : "DIRECT"
-  ); // "DIRECT" | "GROUP" | "GENERAL"
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState("DIRECT"); // "DIRECT" | "GROUP" | "COMMUNITY" | "GENERAL"
   const [searchQuery, setSearchQuery] = useState("");
-  const [plusMenuVisible, setPlusMenuVisible] = useState(false);
-  const [addContactModal, setAddContactModal] = useState(false);
-  const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Rotating + Icon & Smooth Drawer Animation
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const rotateAnim = useRef(new Animated.Value(0)).current;
+  const drawerAnim = useRef(new Animated.Value(0)).current;
+
+  // Full-Page Add Contact Modal
+  const [addContactPage, setAddContactPage] = useState(false);
+  const [scannerMode, setScannerMode] = useState("CAMERA"); // "CAMERA" | "CODE"
   const [targetUid, setTargetUid] = useState("");
+  const [scanError, setScanError] = useState("");
   const [permission, requestPermission] = useCameraPermissions();
 
-  // Create Group / Community
-  const [createType, setCreateType] = useState(null);
+  // Create Group / Community Full-Page Modal
+  const [createType, setCreateType] = useState(null); // "GROUP" | "COMMUNITY"
   const [roomName, setRoomName] = useState("");
+  const [roomDesc, setRoomDesc] = useState("");
   const [roomPfpUri, setRoomPfpUri] = useState(null);
+  const [selectedMembers, setSelectedMembers] = useState([]);
+  const [specialPosters, setSpecialPosters] = useState([]);
+  const [createError, setCreateError] = useState("");
   const [creating, setCreating] = useState(false);
 
   // Chat Options, Delete & Full PFP
   const [menuChat, setMenuChat] = useState(null);
   const [chatToDelete, setChatToDelete] = useState(null);
-  const [pfpPreview, setPfpPreview] = useState({ visible: false, url: "", name: "" });
+  const [pfpPreview, setPfpPreview] = useState({
+    visible: false,
+    url: "",
+    name: "",
+  });
 
   const prevUpdatedMap = useRef({});
-
-  useEffect(() => {
-    if (filterType === "COMMUNITY") setActiveTab("GROUP");
-  }, [filterType]);
 
   useEffect(() => {
     return onSnapshot(collection(db, "users"), (snap) => {
@@ -134,12 +144,61 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
     });
   }, []);
 
+  const togglePlusDrawer = () => {
+    const next = !drawerOpen;
+    setDrawerOpen(next);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Animated.parallel([
+      Animated.timing(rotateAnim, {
+        toValue: next ? 1 : 0,
+        duration: 240,
+        useNativeDriver: true,
+      }),
+      Animated.timing(drawerAnim, {
+        toValue: next ? 1 : 0,
+        duration: 240,
+        useNativeDriver: false,
+      }),
+    ]).start();
+  };
+
+  const closePlusDrawer = () => {
+    setDrawerOpen(false);
+    Animated.parallel([
+      Animated.timing(rotateAnim, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+      Animated.timing(drawerAnim, {
+        toValue: 0,
+        duration: 200,
+        useNativeDriver: false,
+      }),
+    ]).start();
+  };
+
+  const spinInterpolate = rotateAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "45deg"],
+  });
+
+  const drawerHeight = drawerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 146],
+  });
+
   const handleStartChatWithUid = async (uidInput) => {
-    const cleanUid = uidInput.trim().toUpperCase();
-    if (!cleanUid || cleanUid === currentUser.customUid) return;
+    setScanError("");
+    const cleanUid = (uidInput || "").trim().toUpperCase();
+    if (!cleanUid) return setScanError("Enter a valid Edu ID.");
+    if (cleanUid === currentUser.customUid)
+      return setScanError("You cannot add your own Edu ID.");
 
     const lookupSnap = await getDoc(doc(db, "uid_lookup", cleanUid));
-    if (!lookupSnap.exists()) return;
+    if (!lookupSnap.exists()) {
+      return setScanError("No user found with this Edu ID.");
+    }
 
     const otherFirebaseUid = lookupSnap.data().firebaseUid;
     const otherUserSnap = await getDoc(doc(db, "users", otherFirebaseUid));
@@ -168,8 +227,7 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
       { merge: true }
     );
 
-    setAddContactModal(false);
-    setScannerOpen(false);
+    setAddContactPage(false);
     setTargetUid("");
     navigation.navigate("ChatRoom", {
       chatId,
@@ -178,6 +236,32 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
       otherUid: otherFirebaseUid,
       otherPhoto: otherUser.photoUrl,
     });
+  };
+
+  const handleScanQrFromLibrary = async () => {
+    setScanError("");
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 1,
+    });
+    if (res.canceled || !res.assets?.[0]?.uri) return;
+
+    try {
+      if (Camera?.scanFromURLAsync) {
+        const scanned = await Camera.scanFromURLAsync(res.assets[0].uri, [
+          "qr",
+        ]);
+        if (scanned && scanned.length > 0 && scanned[0].data) {
+          await handleStartChatWithUid(scanned[0].data);
+          return;
+        }
+      }
+      setScanError(
+        "Could not detect a QR code in that image. Try a clearer QR or enter Edu ID."
+      );
+    } catch {
+      setScanError("Unable to decode QR from image. Enter Edu ID manually.");
+    }
   };
 
   const pickRoomPfp = async () => {
@@ -190,26 +274,72 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
     if (!res.canceled) setRoomPfpUri(res.assets[0].uri);
   };
 
+  const openRoomCreator = (type) => {
+    closePlusDrawer();
+    setCreateType(type);
+    setRoomName("");
+    setRoomDesc("");
+    setRoomPfpUri(null);
+    setSelectedMembers([]);
+    setSpecialPosters([]);
+    setCreateError("");
+  };
+
+  const toggleMember = (uid) => {
+    setSelectedMembers((prev) => {
+      const exists = prev.includes(uid);
+      if (exists) {
+        setSpecialPosters((sp) => sp.filter((x) => x !== uid));
+        return prev.filter((x) => x !== uid);
+      }
+      return [...prev, uid];
+    });
+  };
+
+  const toggleSpecialPoster = (uid) => {
+    setSpecialPosters((prev) =>
+      prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]
+    );
+  };
+
   const handleCreateRoom = async () => {
-    if (!roomName.trim()) return;
+    setCreateError("");
+    if (!roomName.trim()) return setCreateError("Please enter a name.");
+    if (createType === "GROUP" && selectedMembers.length < 2) {
+      return setCreateError(
+        "Group requires at least 2 added members (more than 2 people)."
+      );
+    }
+
     setCreating(true);
     try {
       let photoUrl = "";
       if (roomPfpUri) photoUrl = await uploadImageToHost(roomPfpUri);
+
+      const allParticipants = [
+        ...new Set([currentUser.firebaseUid, ...selectedMembers]),
+      ];
+      const allowedSenders =
+        createType === "COMMUNITY"
+          ? [...new Set([currentUser.firebaseUid, ...specialPosters])]
+          : allParticipants;
+
       const docRef = await addDoc(collection(db, "chats"), {
         type: createType,
         name: roomName.trim(),
+        description: roomDesc.trim(),
         photoUrl,
         adminId: currentUser.firebaseUid,
-        participants: [currentUser.firebaseUid],
+        specialAdmins: allowedSenders,
+        participants: allParticipants,
         linkedSyllabusIds: [],
         unreadCounts: { [currentUser.firebaseUid]: 0 },
-        lastMessage: `${createType} created`,
+        lastMessage:
+          roomDesc.trim() || `${createType} created by ${currentUser.username}`,
         updatedAt: Date.now(),
       });
+
       setCreateType(null);
-      setRoomName("");
-      setRoomPfpUri(null);
       navigation.navigate("ChatRoom", {
         chatId: docRef.id,
         title: roomName.trim(),
@@ -246,17 +376,27 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
     });
   };
 
-  // Counts for Hero Header & Pill Badges
-  const totalUnreadMessages = chats.reduce(
-    (sum, c) => sum + (c.unreadCounts?.[currentUser.firebaseUid] || 0),
-    0
-  );
+  // Unseen message counts per category (NO total chat counts shown in pills)
+  const getUnseenFor = (list) =>
+    list.reduce(
+      (sum, c) => sum + (c.unreadCounts?.[currentUser.firebaseUid] || 0),
+      0
+    );
+
   const directChats = chats.filter((c) => c.type === "DIRECT");
-  const groupOrCommChats = chats.filter((c) =>
-    filterType === "COMMUNITY" ? c.type === "COMMUNITY" : c.type !== "DIRECT"
+  const groupChats = chats.filter((c) => c.type === "GROUP");
+  const communityChats = chats.filter((c) => c.type === "COMMUNITY");
+  const generalChats = chats.filter(
+    (c) => !!c.generalBy?.[currentUser.firebaseUid]
   );
 
-  // Horizontal Contact List items
+  const unseenDirect = getUnseenFor(directChats);
+  const unseenGroup = getUnseenFor(groupChats);
+  const unseenCommunity = getUnseenFor(communityChats);
+  const unseenGeneral = getUnseenFor(generalChats);
+  const totalUnseen = getUnseenFor(chats);
+
+  // Horizontal Contact List
   const contactItems = directChats.map((c) => {
     const otherEntry = Object.entries(c.userDetails || {}).find(
       ([k]) => k !== currentUser.firebaseUid
@@ -274,15 +414,17 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
     };
   });
 
-  // Filtered chats for current pill tab
+  // Other users available to add to Group / Community
+  const availableUsers = Object.values(usersMap).filter(
+    (u) => u.firebaseUid && u.firebaseUid !== currentUser.firebaseUid
+  );
+
   const filteredList = chats.filter((c) => {
-    if (filterType === "COMMUNITY" && c.type !== "COMMUNITY") return false;
-    if (filterType !== "COMMUNITY") {
-      if (activeTab === "DIRECT" && c.type !== "DIRECT") return false;
-      if (activeTab === "GROUP" && c.type === "DIRECT") return false;
-      if (activeTab === "GENERAL" && !c.generalBy?.[currentUser.firebaseUid])
-        return false;
-    }
+    if (activeTab === "DIRECT" && c.type !== "DIRECT") return false;
+    if (activeTab === "GROUP" && c.type !== "GROUP") return false;
+    if (activeTab === "COMMUNITY" && c.type !== "COMMUNITY") return false;
+    if (activeTab === "GENERAL" && !c.generalBy?.[currentUser.firebaseUid])
+      return false;
 
     const displayTitle =
       c.type === "DIRECT"
@@ -312,7 +454,8 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
     const otherUid = otherEntry?.[0];
     const liveUser = otherUid ? usersMap[otherUid] : null;
     const title = item.type === "DIRECT" ? otherEntry?.[1]?.name : item.name;
-    const avatar = item.type === "DIRECT" ? otherEntry?.[1]?.photo : item.photoUrl;
+    const avatar =
+      item.type === "DIRECT" ? otherEntry?.[1]?.photo : item.photoUrl;
     const unread = item.unreadCounts?.[currentUser.firebaseUid] || 0;
     const isOnline =
       liveUser?.lastActive && Date.now() - liveUser.lastActive < 120000;
@@ -346,14 +489,8 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
             source={avatar ? { uri: avatar } : require("../../assets/icon.png")}
             style={styles.rowAvatar}
           />
-          <View
-            style={[
-              styles.rowStatusBadge,
-              { backgroundColor: isOnline ? "#22C55E" : "#0084FF" },
-            ]}
-          >
-            <Check color="#FFFFFF" size={8} strokeWidth={3} />
-          </View>
+          {/* Show green dot ONLY when user is online */}
+          {isOnline && <View style={styles.onlineOnlyDot} />}
         </TouchableOpacity>
 
         <View style={{ flex: 1 }}>
@@ -393,32 +530,88 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
 
   return (
     <View style={styles.container}>
-      {/* Curved Electric Blue Hero Header (Matching Reference Image 1) */}
+      {/* Curved Electric Blue Hero Header with Top Search Bar + Rotating + Button */}
       <View style={styles.heroHeader}>
-        <View style={styles.greetingRow}>
-          <View>
-            <Text style={styles.greetingSmall}>
-              Hi, {currentUser.username?.split(" ")[0] || "Student"}!
-            </Text>
-            <Text style={styles.youReceived}>You Received</Text>
-            <Text style={styles.msgCountHeadline}>
-              {totalUnreadMessages > 0
-                ? `${totalUnreadMessages} Messages`
-                : `${chats.length} Chats`}
-            </Text>
+        <View style={styles.topSearchRow}>
+          <View style={styles.topSearchBox}>
+            <Search color="rgba(255,255,255,0.8)" size={17} />
+            <TextInput
+              style={styles.topSearchInput}
+              placeholder="Search chats, groups, communities..."
+              placeholderTextColor="rgba(255,255,255,0.7)"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery("")}>
+                <X color="#FFFFFF" size={16} />
+              </TouchableOpacity>
+            )}
           </View>
 
           <TouchableOpacity
-            style={styles.gridIconBtn}
-            onPress={() => setPlusMenuVisible(true)}
+            style={styles.plusRotateBtn}
+            onPress={togglePlusDrawer}
+            activeOpacity={0.85}
           >
-            <LayoutGrid color="#FFFFFF" size={22} />
+            <Animated.View style={{ transform: [{ rotate: spinInterpolate }] }}>
+              <Plus color="#FFFFFF" size={24} />
+            </Animated.View>
           </TouchableOpacity>
+        </View>
+
+        {/* Smooth Sliding Action Drawer triggered by Top + Icon */}
+        <Animated.View
+          style={[
+            styles.slidingDrawer,
+            { height: drawerHeight, opacity: drawerAnim },
+          ]}
+        >
+          <TouchableOpacity
+            style={styles.drawerOption}
+            onPress={async () => {
+              closePlusDrawer();
+              if (!permission?.granted) await requestPermission();
+              setScannerMode("CAMERA");
+              setScanError("");
+              setAddContactPage(true);
+            }}
+          >
+            <UserPlus color="#FFFFFF" size={18} />
+            <Text style={styles.drawerOptionText}>Add to Contact</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.drawerOption}
+            onPress={() => openRoomCreator("GROUP")}
+          >
+            <Users color="#FFFFFF" size={18} />
+            <Text style={styles.drawerOptionText}>Create Group</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.drawerOption, { borderBottomWidth: 0 }]}
+            onPress={() => openRoomCreator("COMMUNITY")}
+          >
+            <Globe color="#FFFFFF" size={18} />
+            <Text style={styles.drawerOptionText}>Create Community</Text>
+          </TouchableOpacity>
+        </Animated.View>
+
+        <View style={{ marginTop: 8 }}>
+          <Text style={styles.greetingSmall}>
+            Hi, {currentUser.username?.split(" ")[0] || "Student"}!
+          </Text>
+          <Text style={styles.msgCountHeadline}>
+            {totalUnseen > 0
+              ? `${totalUnseen} Unseen Messages`
+              : "All Caught Up"}
+          </Text>
         </View>
 
         {/* Horizontal Contact List */}
         {contactItems.length > 0 && (
-          <View style={{ marginTop: 14 }}>
+          <View style={{ marginTop: 12 }}>
             <Text style={styles.contactListLabel}>Contact List</Text>
             <ScrollView
               horizontal
@@ -442,14 +635,7 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
                       }
                       style={styles.contactAvatar}
                     />
-                    <View
-                      style={[
-                        styles.contactCheckBadge,
-                        { backgroundColor: ct.isOnline ? "#22C55E" : "#0B111A" },
-                      ]}
-                    >
-                      <Check color="#FFFFFF" size={9} strokeWidth={3} />
-                    </View>
+                    {ct.isOnline && <View style={styles.contactOnlineDot} />}
                   </View>
                   <Text style={styles.contactName} numberOfLines={1}>
                     {ct.name.split(" ")[0]}
@@ -461,117 +647,59 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
         )}
       </View>
 
-      {/* Pure Black Chat Sheet Body */}
+      {/* Pure Black Chat List Body */}
       <View style={styles.sheetBody}>
-        {/* Search Icon + Pill Tabs Row */}
-        <View style={styles.filterBarRow}>
-          <TouchableOpacity
-            style={styles.searchCircleBtn}
-            onPress={() => {
-              setSearchOpen((v) => !v);
-              if (searchOpen) setSearchQuery("");
-            }}
+        {/* Category Pills: Direct Message | Group | Community | General (Showing ONLY Unseen Counts) */}
+        <View style={{ marginBottom: 14 }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 8 }}
           >
-            {searchOpen ? (
-              <X color="#FFFFFF" size={18} />
-            ) : (
-              <Search color="#FFFFFF" size={18} />
-            )}
-          </TouchableOpacity>
-
-          {searchOpen ? (
-            <TextInput
-              style={styles.inlineSearchInput}
-              placeholder="Search messages or contacts..."
-              placeholderTextColor="#64748B"
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              autoFocus
-            />
-          ) : filterType === "COMMUNITY" ? (
-            <View style={[styles.pillTab, styles.pillTabActive]}>
-              <Text style={styles.pillTabTextActive}>Communities</Text>
-              <View style={styles.pillCountCircle}>
-                <Text style={styles.pillCountText}>{groupOrCommChats.length}</Text>
-              </View>
-            </View>
-          ) : (
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 }}
-            >
-              <TouchableOpacity
-                style={[
-                  styles.pillTab,
-                  activeTab === "DIRECT" && styles.pillTabActive,
-                ]}
-                onPress={() => setActiveTab("DIRECT")}
-              >
-                <Text
-                  style={[
-                    styles.pillTabText,
-                    activeTab === "DIRECT" && styles.pillTabTextActive,
-                  ]}
+            {[
+              { key: "DIRECT", label: "Direct Message", unseen: unseenDirect },
+              { key: "GROUP", label: "Group", unseen: unseenGroup },
+              {
+                key: "COMMUNITY",
+                label: "Community",
+                unseen: unseenCommunity,
+              },
+              { key: "GENERAL", label: "General", unseen: unseenGeneral },
+            ].map((tab) => {
+              const active = activeTab === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  style={[styles.pillTab, active && styles.pillTabActive]}
+                  onPress={() => setActiveTab(tab.key)}
                 >
-                  Direct Message
-                </Text>
-                <View style={styles.pillCountCircle}>
-                  <Text style={styles.pillCountText}>{directChats.length}</Text>
-                </View>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.pillTab,
-                  activeTab === "GROUP" && styles.pillTabActive,
-                ]}
-                onPress={() => setActiveTab("GROUP")}
-              >
-                <Text
-                  style={[
-                    styles.pillTabText,
-                    activeTab === "GROUP" && styles.pillTabTextActive,
-                  ]}
-                >
-                  Group
-                </Text>
-                <View style={styles.pillCountCircle}>
-                  <Text style={styles.pillCountText}>
-                    {groupOrCommChats.length}
+                  <Text
+                    style={[
+                      styles.pillTabText,
+                      active && styles.pillTabTextActive,
+                    ]}
+                  >
+                    {tab.label}
                   </Text>
-                </View>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.pillTab,
-                  activeTab === "GENERAL" && styles.pillTabActive,
-                ]}
-                onPress={() => setActiveTab("GENERAL")}
-              >
-                <Text
-                  style={[
-                    styles.pillTabText,
-                    activeTab === "GENERAL" && styles.pillTabTextActive,
-                  ]}
-                >
-                  General
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
-          )}
+                  {tab.unseen > 0 && (
+                    <View style={styles.pillCountCircle}>
+                      <Text style={styles.pillCountText}>{tab.unseen}</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
         </View>
 
-        {/* Pinned Message(X) & All Message(X) Sections */}
         <ScrollView
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ paddingBottom: 95 }}
+          contentContainerStyle={{ paddingBottom: 30 }}
         >
           {pinnedChats.length > 0 && (
             <View style={styles.sectionBlock}>
               <Text style={styles.sectionHeader}>
-                Pinned Message ({pinnedChats.length})
+                Pinned ({pinnedChats.length})
               </Text>
               {pinnedChats.map((item) => renderChatRow(item))}
             </View>
@@ -579,11 +707,17 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
 
           <View style={styles.sectionBlock}>
             <Text style={styles.sectionHeader}>
-              All Message ({unpinnedChats.length})
+              {activeTab === "DIRECT"
+                ? "Direct Messages"
+                : activeTab === "GROUP"
+                ? "Groups"
+                : activeTab === "COMMUNITY"
+                ? "Communities"
+                : "General"}
             </Text>
             {unpinnedChats.length === 0 ? (
               <Text style={styles.emptyText}>
-                No conversations yet. Tap + to add an Edu ID or create a group.
+                No conversations here yet. Tap + at the top to start.
               </Text>
             ) : (
               unpinnedChats.map((item) => renderChatRow(item))
@@ -591,17 +725,6 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
           </View>
         </ScrollView>
       </View>
-
-      {/* Circular Floating + Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => {
-          if (filterType === "COMMUNITY") setCreateType("COMMUNITY");
-          else setPlusMenuVisible(true);
-        }}
-      >
-        <Plus color="#FFFFFF" size={26} />
-      </TouchableOpacity>
 
       {/* Long-Press Chat Options Half-Sheet */}
       <HalfBottomSheet
@@ -657,155 +780,253 @@ export default function HomeScreen({ currentUser, navigation, filterType = "ALL"
         </TouchableOpacity>
       </HalfBottomSheet>
 
-      {/* Floating + Menu Modal */}
-      <Modal visible={plusMenuVisible} transparent animationType="fade">
-        <TouchableOpacity
-          style={styles.modalOverlay}
-          onPress={() => setPlusMenuVisible(false)}
-        >
-          <View style={styles.menuBox}>
+      {/* FULL-PAGE Add Contact Screen (Full-Screen Camera QR + Select QR from Library + Edu ID) */}
+      <Modal
+        visible={addContactPage}
+        animationType="slide"
+        onRequestClose={() => setAddContactPage(false)}
+      >
+        <View style={styles.fullPageContainer}>
+          <View style={styles.fullPageHeader}>
             <TouchableOpacity
-              style={styles.menuItem}
-              onPress={() => {
-                setPlusMenuVisible(false);
-                setAddContactModal(true);
-              }}
+              onPress={() => setAddContactPage(false)}
+              style={{ padding: 6 }}
             >
-              <UserPlus color="#0084FF" size={20} />
-              <Text style={styles.menuText}>Add New Contact</Text>
+              <ArrowLeft color="#FFFFFF" size={22} />
             </TouchableOpacity>
+            <Text style={styles.fullPageTitle}>Add New Contact</Text>
+          </View>
+
+          <View style={styles.modeSwitchRow}>
             <TouchableOpacity
-              style={styles.menuItem}
-              onPress={() => {
-                setPlusMenuVisible(false);
-                setCreateType("GROUP");
+              style={[
+                styles.modeSwitchBtn,
+                scannerMode === "CAMERA" && styles.modeSwitchActive,
+              ]}
+              onPress={async () => {
+                if (!permission?.granted) await requestPermission();
+                setScannerMode("CAMERA");
               }}
             >
-              <Users color="#0084FF" size={20} />
-              <Text style={styles.menuText}>Create Group</Text>
+              <QrCode color="#FFFFFF" size={16} />
+              <Text style={styles.modeSwitchText}>Scan QR Camera</Text>
             </TouchableOpacity>
+
             <TouchableOpacity
-              style={styles.menuItem}
-              onPress={() => {
-                setPlusMenuVisible(false);
-                setCreateType("COMMUNITY");
-              }}
+              style={[
+                styles.modeSwitchBtn,
+                scannerMode === "CODE" && styles.modeSwitchActive,
+              ]}
+              onPress={() => setScannerMode("CODE")}
             >
-              <Globe color="#0084FF" size={20} />
-              <Text style={styles.menuText}>Create Community</Text>
+              <UserPlus color="#FFFFFF" size={16} />
+              <Text style={styles.modeSwitchText}>Enter Edu ID</Text>
             </TouchableOpacity>
           </View>
-        </TouchableOpacity>
-      </Modal>
 
-      {/* Add Contact Modal */}
-      <Modal visible={addContactModal} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.dialogCard}>
-            <Text style={styles.dialogTitle}>Add New Contact</Text>
-            {scannerOpen ? (
-              <View
-                style={{
-                  height: 230,
-                  width: "100%",
-                  borderRadius: 12,
-                  overflow: "hidden",
-                  marginBottom: 12,
-                }}
-              >
-                <CameraView
-                  style={{ flex: 1 }}
-                  barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-                  onBarcodeScanned={({ data }) => handleStartChatWithUid(data)}
-                />
+          {scanError ? (
+            <Text style={styles.errorBanner}>{scanError}</Text>
+          ) : null}
+
+          {scannerMode === "CAMERA" ? (
+            <View style={{ flex: 1 }}>
+              <CameraView
+                style={{ flex: 1 }}
+                barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+                onBarcodeScanned={({ data }) => handleStartChatWithUid(data)}
+              />
+              {/* Viewfinder Frame Overlay */}
+              <View style={styles.viewfinderOverlay} pointerEvents="none">
+                <View style={styles.viewfinderBox} />
+                <Text style={styles.viewfinderHint}>
+                  Align friend's EduChat QR inside the frame
+                </Text>
               </View>
-            ) : (
+
+              <View style={styles.cameraBottomActions}>
+                <TouchableOpacity
+                  style={styles.libraryQrBtn}
+                  onPress={handleScanQrFromLibrary}
+                >
+                  <ImageIcon color="#0084FF" size={18} />
+                  <Text style={styles.libraryQrText}>
+                    Select QR from Library
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : (
+            <View style={{ padding: 20, gap: 14 }}>
+              <Text style={{ color: "#94A3B8", fontSize: 13 }}>
+                Enter your friend's unique Edu ID (found on their Profile tab):
+              </Text>
               <TextInput
-                style={styles.input}
-                placeholder="Enter Edu ID (e.g. EDU-9X2A1B)"
+                style={styles.fullInput}
+                placeholder="e.g. EDU-9X2A1B"
                 placeholderTextColor="#64748B"
                 value={targetUid}
                 onChangeText={setTargetUid}
                 autoCapitalize="characters"
               />
-            )}
-            <TouchableOpacity
-              style={styles.secondaryBtn}
-              onPress={async () => {
-                if (!permission?.granted) await requestPermission();
-                setScannerOpen(!scannerOpen);
-              }}
-            >
-              <QrCode color="#0084FF" size={18} />
-              <Text style={styles.secondaryBtnText}>
-                {scannerOpen ? "Enter Edu ID" : "Scan QR Code"}
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.primaryBtn}
-              onPress={() => handleStartChatWithUid(targetUid)}
-            >
-              <Text style={styles.primaryBtnText}>Start Chat</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => {
-                setAddContactModal(false);
-                setScannerOpen(false);
-              }}
-            >
-              <Text style={{ color: "#94A3B8", marginTop: 12 }}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
+              <TouchableOpacity
+                style={styles.primaryBtn}
+                onPress={() => handleStartChatWithUid(targetUid)}
+              >
+                <Text style={styles.primaryBtnText}>Start Conversation</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.libraryQrBtn}
+                onPress={handleScanQrFromLibrary}
+              >
+                <ImageIcon color="#0084FF" size={18} />
+                <Text style={styles.libraryQrText}>Select QR from Library</Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </Modal>
 
-      {/* Create Group / Community Modal */}
-      <Modal visible={!!createType} transparent animationType="slide">
-        <View style={styles.modalOverlay}>
-          <View style={styles.dialogCard}>
-            <Text style={styles.dialogTitle}>Create {createType}</Text>
+      {/* FULL-PAGE Create Group / Community Screen (Dotted Circle + Description + Member & Special Admin Selection) */}
+      <Modal
+        visible={!!createType}
+        animationType="slide"
+        onRequestClose={() => setCreateType(null)}
+      >
+        <View style={styles.fullPageContainer}>
+          <View style={styles.fullPageHeader}>
+            <TouchableOpacity
+              onPress={() => setCreateType(null)}
+              style={{ padding: 6 }}
+            >
+              <ArrowLeft color="#FFFFFF" size={22} />
+            </TouchableOpacity>
+            <Text style={styles.fullPageTitle}>
+              {createType === "GROUP" ? "New Group" : "New Community"}
+            </Text>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
+            {/* Dotted Circle with + Icon instead of PFP text */}
             <TouchableOpacity
               onPress={pickRoomPfp}
-              style={styles.roomAvatarPicker}
+              style={styles.dottedCirclePicker}
             >
               {roomPfpUri ? (
                 <Image
                   source={{ uri: roomPfpUri }}
-                  style={{ width: "100%", height: "100%" }}
+                  style={{ width: "100%", height: "100%", borderRadius: 45 }}
                 />
               ) : (
-                <Text
-                  style={{ color: "#0084FF", fontSize: 12, fontWeight: "700" }}
-                >
-                  + PFP
-                </Text>
+                <Plus color="#0084FF" size={32} />
               )}
             </TouchableOpacity>
+
+            {createError ? (
+              <Text style={styles.errorBanner}>{createError}</Text>
+            ) : null}
+
             <TextInput
-              style={styles.input}
-              placeholder={`${createType} Name`}
+              style={styles.fullInput}
+              placeholder={
+                createType === "GROUP" ? "Group Name *" : "Community Name *"
+              }
               placeholderTextColor="#64748B"
               value={roomName}
               onChangeText={setRoomName}
             />
+
+            <TextInput
+              style={[styles.fullInput, { height: 84, textAlignVertical: "top" }]}
+              placeholder="Set a description..."
+              placeholderTextColor="#64748B"
+              value={roomDesc}
+              onChangeText={setRoomDesc}
+              multiline
+            />
+
+            <Text style={styles.memberSectionTitle}>
+              {createType === "GROUP"
+                ? `ADD MEMBERS (Minimum 2 required • Selected: ${selectedMembers.length})`
+                : `ADD MEMBERS (Optional • Selected: ${selectedMembers.length})`}
+            </Text>
+
+            {availableUsers.map((u) => {
+              const isAdded = selectedMembers.includes(u.firebaseUid);
+              const isSpecial = specialPosters.includes(u.firebaseUid);
+              return (
+                <View key={u.firebaseUid} style={styles.memberSelectRow}>
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      flex: 1,
+                      gap: 10,
+                    }}
+                    onPress={() => toggleMember(u.firebaseUid)}
+                  >
+                    <Image
+                      source={{ uri: u.photoUrl }}
+                      style={styles.memberAvatar}
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.memberName}>{u.username}</Text>
+                      <Text style={styles.memberUid}>{u.customUid}</Text>
+                    </View>
+                  </TouchableOpacity>
+
+                  {/* In Community, allow selecting Special People who can post messages */}
+                  {createType === "COMMUNITY" && isAdded && (
+                    <TouchableOpacity
+                      style={[
+                        styles.specialChip,
+                        isSpecial && styles.specialChipActive,
+                      ]}
+                      onPress={() => toggleSpecialPoster(u.firebaseUid)}
+                    >
+                      <ShieldCheck
+                        color={isSpecial ? "#FFFFFF" : "#0084FF"}
+                        size={14}
+                      />
+                      <Text
+                        style={{
+                          color: isSpecial ? "#FFFFFF" : "#0084FF",
+                          fontSize: 11,
+                          fontWeight: "700",
+                        }}
+                      >
+                        {isSpecial ? "Can Post" : "Allow Post"}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+
+                  <TouchableOpacity
+                    onPress={() => toggleMember(u.firebaseUid)}
+                    style={[
+                      styles.memberCheckCircle,
+                      isAdded && styles.memberCheckActive,
+                    ]}
+                  >
+                    {isAdded && <Check color="#FFFFFF" size={14} />}
+                  </TouchableOpacity>
+                </View>
+              );
+            })}
+
             <TouchableOpacity
-              style={styles.primaryBtn}
+              style={[styles.primaryBtn, { marginTop: 18 }]}
               onPress={handleCreateRoom}
               disabled={creating}
             >
               <Text style={styles.primaryBtnText}>
-                {creating ? "Creating..." : "Create"}
+                {creating
+                  ? "Creating..."
+                  : createType === "GROUP"
+                  ? "Create Group"
+                  : "Create Community"}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => {
-                setCreateType(null);
-                setRoomPfpUri(null);
-              }}
-            >
-              <Text style={{ color: "#94A3B8", marginTop: 12 }}>Cancel</Text>
-            </TouchableOpacity>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
 
@@ -836,108 +1057,113 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
   heroHeader: {
     backgroundColor: "#0084FF",
-    paddingTop: 44,
-    paddingHorizontal: 20,
-    paddingBottom: 22,
+    paddingTop: 42,
+    paddingHorizontal: 18,
+    paddingBottom: 20,
     borderBottomLeftRadius: 32,
     borderBottomRightRadius: 32,
   },
-  greetingRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-  },
-  greetingSmall: {
-    color: "rgba(255,255,255,0.85)",
-    fontSize: 13,
-    fontWeight: "600",
-  },
-  youReceived: {
-    color: "#FFFFFF",
-    fontSize: 22,
-    fontWeight: "400",
-    marginTop: 4,
-  },
-  msgCountHeadline: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    fontWeight: "800",
-    textDecorationLine: "underline",
-  },
-  gridIconBtn: {
-    padding: 8,
-    borderRadius: 12,
-    backgroundColor: "rgba(0,0,0,0.18)",
-  },
-  contactListLabel: {
-    color: "rgba(255,255,255,0.9)",
-    fontSize: 13,
-    fontWeight: "700",
-    marginBottom: 10,
-  },
-  contactItem: { alignItems: "center", width: 58 },
-  contactRing: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    padding: 2,
-    borderWidth: 2,
-    borderColor: "#FFFFFF",
-    position: "relative",
-  },
-  contactAvatar: { width: "100%", height: "100%", borderRadius: 25 },
-  contactCheckBadge: {
-    position: "absolute",
-    right: -1,
-    bottom: -1,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 1.5,
-    borderColor: "#FFFFFF",
-  },
-  contactName: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "600",
-    marginTop: 5,
-  },
-  sheetBody: { flex: 1, backgroundColor: "#000000", paddingHorizontal: 18, paddingTop: 16 },
-  filterBarRow: {
+  topSearchRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
-    marginBottom: 16,
   },
-  searchCircleBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#1E293B",
+  topSearchBox: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "rgba(0,0,0,0.22)",
+    borderRadius: 22,
+    paddingHorizontal: 14,
+    height: 42,
+  },
+  topSearchInput: {
+    flex: 1,
+    color: "#FFFFFF",
+    paddingLeft: 8,
+    fontSize: 13,
+  },
+  plusRotateBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "rgba(0,0,0,0.25)",
     justifyContent: "center",
     alignItems: "center",
   },
-  inlineSearchInput: {
-    flex: 1,
-    height: 40,
-    backgroundColor: "#0B111A",
-    borderWidth: 1,
-    borderColor: "#0084FF",
-    borderRadius: 20,
+  slidingDrawer: {
+    overflow: "hidden",
+    backgroundColor: "rgba(0,0,0,0.28)",
+    borderRadius: 16,
+    marginTop: 10,
     paddingHorizontal: 14,
-    color: "#FFFFFF",
+  },
+  drawerOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    height: 48,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(255,255,255,0.12)",
+  },
+  drawerOptionText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  greetingSmall: {
+    color: "rgba(255,255,255,0.88)",
     fontSize: 13,
+    fontWeight: "600",
+  },
+  msgCountHeadline: {
+    color: "#FFFFFF",
+    fontSize: 22,
+    fontWeight: "800",
+    marginTop: 2,
+  },
+  contactListLabel: {
+    color: "rgba(255,255,255,0.9)",
+    fontSize: 12,
+    fontWeight: "700",
+    marginBottom: 8,
+  },
+  contactItem: { alignItems: "center", width: 56 },
+  contactRing: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    padding: 2,
+    borderWidth: 1.5,
+    borderColor: "#FFFFFF",
+    position: "relative",
+  },
+  contactAvatar: { width: "100%", height: "100%", borderRadius: 24 },
+  contactOnlineDot: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
+    backgroundColor: "#22C55E",
+    borderWidth: 2,
+    borderColor: "#0084FF",
+  },
+  contactName: {
+    color: "#FFFFFF",
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 4,
+  },
+  sheetBody: {
+    flex: 1,
+    backgroundColor: "#000000",
+    paddingHorizontal: 18,
+    paddingTop: 14,
   },
   pillTab: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    gap: 7,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
     borderRadius: 22,
     backgroundColor: "#0B111A",
     borderWidth: 1,
@@ -948,9 +1174,9 @@ const styles = StyleSheet.create({
   pillTabTextActive: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   pillCountCircle: {
     backgroundColor: "#000000",
-    minWidth: 22,
-    height: 22,
-    borderRadius: 11,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 5,
@@ -980,16 +1206,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
   },
-  rowStatusBadge: {
+  onlineOnlyDot: {
     position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 1.5,
+    right: 1,
+    bottom: 1,
+    width: 13,
+    height: 13,
+    borderRadius: 6.5,
+    backgroundColor: "#22C55E",
+    borderWidth: 2,
     borderColor: "#000000",
   },
   rowTopLine: {
@@ -1017,17 +1242,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
   },
   unreadPillText: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
-  fab: {
-    position: "absolute",
-    right: 20,
-    bottom: 22,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: "#0084FF",
-    justifyContent: "center",
-    alignItems: "center",
-  },
   sheetRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1037,78 +1251,160 @@ const styles = StyleSheet.create({
     borderBottomColor: "#1E293B",
   },
   sheetRowText: { color: "#FFFFFF", fontSize: 15, fontWeight: "600" },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.8)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 20,
-  },
-  menuBox: {
-    position: "absolute",
-    right: 20,
-    bottom: 90,
+  fullPageContainer: { flex: 1, backgroundColor: "#000000" },
+  fullPageHeader: {
+    paddingTop: 44,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
     backgroundColor: "#0B111A",
-    borderRadius: 14,
-    padding: 8,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    width: 210,
-  },
-  menuItem: { flexDirection: "row", alignItems: "center", padding: 12, gap: 10 },
-  menuText: { color: "#FFFFFF", fontSize: 14, fontWeight: "600" },
-  dialogCard: {
-    width: "100%",
-    backgroundColor: "#0B111A",
-    borderRadius: 16,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: "#1E293B",
+    flexDirection: "row",
     alignItems: "center",
+    gap: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
-  dialogTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "700", marginBottom: 14 },
-  roomAvatarPicker: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: "#000000",
-    borderWidth: 1.5,
-    borderColor: "#0084FF",
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 14,
-    overflow: "hidden",
-  },
-  input: {
-    width: "100%",
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    borderRadius: 10,
+  fullPageTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
+  modeSwitchRow: {
+    flexDirection: "row",
     padding: 12,
-    color: "#FFFFFF",
-    marginBottom: 12,
+    gap: 10,
+    backgroundColor: "#0B111A",
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
-  secondaryBtn: {
+  modeSwitchBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  modeSwitchActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
+  modeSwitchText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
+  errorBanner: {
+    color: "#EF4444",
+    backgroundColor: "#0B111A",
+    padding: 10,
+    textAlign: "center",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  viewfinderOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewfinderBox: {
+    width: 230,
+    height: 230,
+    borderRadius: 22,
+    borderWidth: 2.5,
+    borderColor: "#0084FF",
+    backgroundColor: "transparent",
+  },
+  viewfinderHint: {
+    color: "#FFFFFF",
+    backgroundColor: "rgba(0,0,0,0.7)",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 10,
+    fontSize: 12,
+    marginTop: 16,
+  },
+  cameraBottomActions: {
+    position: "absolute",
+    bottom: 28,
+    left: 20,
+    right: 20,
+  },
+  libraryQrBtn: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: "#000000",
-    padding: 12,
-    borderRadius: 10,
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#0084FF",
+    paddingVertical: 14,
+    borderRadius: 12,
+  },
+  libraryQrText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  fullInput: {
+    width: "100%",
+    backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#1E293B",
-    width: "100%",
-    marginBottom: 10,
+    borderRadius: 12,
+    padding: 14,
+    color: "#FFFFFF",
+    marginBottom: 12,
+    fontSize: 14,
   },
-  secondaryBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "600" },
   primaryBtn: {
     width: "100%",
     backgroundColor: "#0084FF",
-    padding: 13,
-    borderRadius: 10,
+    padding: 14,
+    borderRadius: 12,
     alignItems: "center",
   },
-  primaryBtnText: { color: "#FFFFFF", fontWeight: "700", fontSize: 15 },
+  primaryBtnText: { color: "#FFFFFF", fontWeight: "800", fontSize: 15 },
+  dottedCirclePicker: {
+    width: 92,
+    height: 92,
+    borderRadius: 46,
+    borderWidth: 2,
+    borderStyle: "dashed",
+    borderColor: "#0084FF",
+    backgroundColor: "#0B111A",
+    justifyContent: "center",
+    alignItems: "center",
+    alignSelf: "center",
+    marginBottom: 18,
+  },
+  memberSectionTitle: {
+    color: "#94A3B8",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+    marginTop: 6,
+    marginBottom: 10,
+  },
+  memberSelectRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#0F172A",
+    gap: 10,
+  },
+  memberAvatar: { width: 42, height: 42, borderRadius: 21 },
+  memberName: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  memberUid: { color: "#64748B", fontSize: 11 },
+  specialChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#0084FF",
+    backgroundColor: "#0B111A",
+  },
+  specialChipActive: { backgroundColor: "#0084FF" },
+  memberCheckCircle: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: "#475569",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  memberCheckActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
 });
