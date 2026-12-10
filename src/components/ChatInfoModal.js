@@ -27,7 +27,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../config/firebase";
 
-const ACCENT = "#0084FF";
+const ACCENT_BLUE = "#0084FF";
 
 export default function ChatInfoModal({
   visible,
@@ -88,7 +88,7 @@ export default function ChatInfoModal({
           <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
             <ArrowLeft color="#FFFFFF" size={22} />
           </TouchableOpacity>
-          <Text style={styles.infoHeaderTitle}>Chat Settings & Media</Text>
+          <Text style={styles.infoHeaderTitle}>Chat Info & Media</Text>
         </View>
 
         <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
@@ -106,7 +106,7 @@ export default function ChatInfoModal({
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Text style={styles.infoName}>{title}</Text>
               {otherUserLive?.isVerified && (
-                <BadgeCheck color={ACCENT} size={20} />
+                <BadgeCheck color={ACCENT_BLUE} size={20} />
               )}
             </View>
             <Text style={[styles.infoSub, isOnlineNow && { color: "#22C55E" }]}>
@@ -123,7 +123,7 @@ export default function ChatInfoModal({
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("mutedBy")}
               >
-                <BellOff color={ACCENT} size={18} />
+                <BellOff color={ACCENT_BLUE} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.mutedBy?.[currentUser.firebaseUid]
                     ? "Unmute"
@@ -134,7 +134,7 @@ export default function ChatInfoModal({
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("generalBy")}
               >
-                <FolderInput color={ACCENT} size={18} />
+                <FolderInput color={ACCENT_BLUE} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.generalBy?.[currentUser.firebaseUid]
                     ? "Primary"
@@ -145,7 +145,7 @@ export default function ChatInfoModal({
                 style={styles.settingChip}
                 onPress={() => toggleChatFlag("pinnedBy")}
               >
-                <Pin color={ACCENT} size={18} />
+                <Pin color={ACCENT_BLUE} size={18} />
                 <Text style={styles.settingChipText}>
                   {chatMeta?.pinnedBy?.[currentUser.firebaseUid]
                     ? "Unpin"
@@ -173,7 +173,7 @@ export default function ChatInfoModal({
                             onlyAdminsCanSend: val,
                           })
                         }
-                        trackColor={{ false: "#1E293B", true: ACCENT }}
+                        trackColor={{ false: "#1E293B", true: ACCENT_BLUE }}
                         thumbColor="#FFFFFF"
                       />
                     </View>
@@ -238,7 +238,7 @@ export default function ChatInfoModal({
                         >
                           <Text style={styles.memberRowName}>{u.username}</Text>
                           {u.isVerified && (
-                            <BadgeCheck color={ACCENT} size={14} />
+                            <BadgeCheck color={ACCENT_BLUE} size={14} />
                           )}
                         </View>
                         <Text style={styles.memberRowSub}>
@@ -259,7 +259,7 @@ export default function ChatInfoModal({
                             {
                               backgroundColor: memberIsAdmin
                                 ? "#0B111A"
-                                : ACCENT,
+                                : ACCENT_BLUE,
                             },
                           ]}
                           onPress={() =>
@@ -286,7 +286,7 @@ export default function ChatInfoModal({
                               {
                                 backgroundColor: memberCanPostComm
                                   ? "#0B111A"
-                                  : ACCENT,
+                                  : ACCENT_BLUE,
                               },
                             ]}
                             onPress={() =>
@@ -315,7 +315,7 @@ export default function ChatInfoModal({
                   key={tab}
                   style={[
                     styles.sharedTabBtn,
-                    infoTab === tab && { backgroundColor: ACCENT },
+                    infoTab === tab && styles.sharedTabActive,
                   ]}
                   onPress={() => setInfoTab(tab)}
                 >
@@ -362,7 +362,7 @@ export default function ChatInfoModal({
               <View style={{ width: "100%" }}>
                 {sharedLinks.map((m) => (
                   <View key={m.id} style={styles.linkCard}>
-                    <Text style={{ color: ACCENT, fontSize: 13 }}>
+                    <Text style={{ color: ACCENT_BLUE, fontSize: 13 }}>
                       {m.text}
                     </Text>
                   </View>
@@ -384,7 +384,7 @@ export default function ChatInfoModal({
                       <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>
                         {m.bookTitle}
                       </Text>
-                      <Text style={{ color: ACCENT, fontSize: 12 }}>
+                      <Text style={{ color: ACCENT_BLUE, fontSize: 12 }}>
                         Tap to open book
                       </Text>
                     </TouchableOpacity>
@@ -432,7 +432,7 @@ const styles = StyleSheet.create({
     height: 100,
     borderRadius: 50,
     borderWidth: 2,
-    borderColor: "#0084FF",
+    borderColor: ACCENT_BLUE,
     marginBottom: 10,
   },
   infoName: { color: "#FFFFFF", fontSize: 20, fontWeight: "800" },
@@ -495,7 +495,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   saveRulesBtn: {
-    backgroundColor: "#0084FF",
+    backgroundColor: ACCENT_BLUE,
     paddingVertical: 10,
     borderRadius: 10,
     alignItems: "center",
@@ -527,7 +527,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: "#0084FF",
+    borderColor: ACCENT_BLUE,
   },
   roleToggleText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   sharedTabs: {
@@ -546,6 +546,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     borderRadius: 8,
   },
+  sharedTabActive: { backgroundColor: ACCENT_BLUE },
   sharedTabText: { color: "#94A3B8", fontSize: 12, fontWeight: "700" },
   mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6, width: "100%" },
   mediaTile: {
