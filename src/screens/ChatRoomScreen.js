@@ -9,6 +9,7 @@ import {
   ScrollView,
   Modal,
   Animated,
+  Switch,
   StyleSheet,
 } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
@@ -38,6 +39,8 @@ import {
   X,
   MoreHorizontal,
   MessageSquare,
+  ShieldCheck,
+  BadgeCheck,
 } from "lucide-react-native";
 import {
   collection,
@@ -113,8 +116,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const { chatId, title, type, adminId, otherPhoto, otherUid } = route.params;
   const [chatMeta, setChatMeta] = useState(null);
   const [otherUserLive, setOtherUserLive] = useState(null);
+  const [allUsersMap, setAllUsersMap] = useState({});
+  const [rulesDraft, setRulesDraft] = useState("");
+  const [rulesSavedToast, setRulesSavedToast] = useState(false);
+
   const [messages, setMessages] = useState([]);
-  const [pendingMessages, setPendingMessages] = useState([]); // Instant "Sending..." items
+  const [pendingMessages, setPendingMessages] = useState([]);
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState(null);
 
@@ -143,7 +150,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [editorBase64, setEditorBase64] = useState(null);
 
-  // Fullscreen Image Viewer (ONLY Image + 3-Dots [Save, Delete for me, Unsend] + Pinch Zoom + Swipe)
+  // Clean Fullscreen Image Viewer (ONLY Image + 3-Dots + Pinch Zoom + Swipe)
   const [viewerState, setViewerState] = useState({ visible: false, index: 0 });
 
   // 3-Dots Quick Settings Sheet & Top-Bar Full Chat Details Modal
@@ -172,11 +179,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
   const themeColor = chatMeta?.themeColor || "#0084FF";
 
-  const specialPosters = chatMeta?.specialAdmins || [adminId];
+  // Group & Community Permissions
+  const isGroupOwner = (chatMeta?.adminId || adminId) === currentUser.firebaseUid;
+  const groupAdminsList = chatMeta?.groupAdmins || [chatMeta?.adminId || adminId];
+  const isGroupAdmin =
+    isGroupOwner || groupAdminsList.includes(currentUser.firebaseUid);
+  const isGroupRestricted =
+    type === "GROUP" && !!chatMeta?.onlyAdminsCanSend && !isGroupAdmin;
+
+  const specialPosters = chatMeta?.specialAdmins || [chatMeta?.adminId || adminId];
   const isCommunityReadOnly =
     type === "COMMUNITY" &&
-    adminId !== currentUser.firebaseUid &&
+    (chatMeta?.adminId || adminId) !== currentUser.firebaseUid &&
     !specialPosters.includes(currentUser.firebaseUid);
+
+  const isInputLocked = isCommunityReadOnly || isGroupRestricted;
 
   const visibleMessages = useMemo(() => {
     const confirmed = messages.filter(
@@ -191,7 +208,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       ? visibleMessages.find((m) => m.id === selectedIds[0])
       : null;
 
-  // All chat images flattened for smooth swipe browsing in FullscreenImageViewerModal
+  // All chat images flattened for smooth horizontal swipe in FullscreenImageViewerModal
   const allChatViewerImages = useMemo(() => {
     const out = [];
     visibleMessages.forEach((m) => {
@@ -218,6 +235,22 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       if (snap.exists()) setChatMeta(snap.data());
     });
   }, [chatId]);
+
+  useEffect(() => {
+    if (chatMeta?.rules !== undefined) {
+      setRulesDraft(chatMeta.rules);
+    }
+  }, [chatMeta?.rules]);
+
+  useEffect(() => {
+    return onSnapshot(collection(db, "users"), (snap) => {
+      const map = {};
+      snap.docs.forEach((d) => {
+        map[d.id] = d.data();
+      });
+      setAllUsersMap(map);
+    });
+  }, []);
 
   useEffect(() => {
     if (!otherUid) return;
@@ -436,7 +469,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
-  // From WhatsAppGalleryModal (1 or multiple images)
   const handleSendGalleryAssets = async (assets, { caption, viewLimit }) => {
     setGalleryOpen(false);
     const localUris = assets.map((a) => a.uri);
@@ -468,7 +500,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
-  // From MediaEditorModal (edited photo with doodle / text / stickers / viewLimit)
   const handleEditedMediaSend = async (dataUrl, { caption, viewLimit }) => {
     setEditorBase64(null);
     await sendWithOptimisticStatus({
@@ -477,7 +508,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         imageUrl: dataUrl,
         viewLimit: viewLimit || 0,
       },
-      previewText: viewLimit ? `Sent a View-${viewLimit}x photo` : "Sent a photo",
+      previewText: viewLimit
+        ? `Sent a View-${viewLimit}x photo`
+        : "Sent a photo",
       uploadFn: async () => {
         const remoteUrl = await uploadImageToHost(dataUrl, true);
         return { imageUrl: remoteUrl };
@@ -485,7 +518,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
-  // Clicking an image in chat opens FullscreenImageViewerModal
   const handleOpenImageViewer = async (msg, clickedUrl) => {
     if (isMultiSelectMode) {
       toggleMessageSelection(msg.id);
@@ -620,6 +652,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           imageUrl: m.imageUrl || null,
           imageUrls: m.imageUrls || null,
           stickerUrl: m.stickerUrl || null,
+          wholeBook: !!m.wholeBook,
+          bookKey: m.bookKey || null,
           bookId: m.bookId || null,
           bookTitle: m.bookTitle || null,
           bookCover: m.bookCover || null,
@@ -662,6 +696,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     await updateDoc(doc(db, "chats", chatId), { themeColor: hex });
   };
 
+  const saveGroupRules = async () => {
+    await updateDoc(doc(db, "chats", chatId), { rules: rulesDraft.trim() });
+    setRulesSavedToast(true);
+    setTimeout(() => setRulesSavedToast(false), 1800);
+  };
+
   const addStickerToNewPack = async () => {
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
@@ -697,8 +737,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const statusText =
     activeTypers.length > 0
       ? `${activeTypers.join(", ")} is typing...`
-      : otherUserLive?.lastActive
+      : type === "DIRECT" && otherUserLive?.lastActive
       ? formatLastOnline(otherUserLive.lastActive)
+      : type === "GROUP" || type === "COMMUNITY"
+      ? `${(chatMeta?.participants || []).length} members${
+          type === "COMMUNITY" && chatMeta?.privacy
+            ? ` • ${chatMeta.privacy}`
+            : ""
+        }`
       : type;
 
   const pinnedMessages = visibleMessages.filter((m) => m.pinned);
@@ -801,9 +847,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
 
             <View style={{ flex: 1 }}>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {title}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                <Text style={styles.headerTitle} numberOfLines={1}>
+                  {title}
+                </Text>
+                {otherUserLive?.isVerified && (
+                  <BadgeCheck color="#FFFFFF" fill="#0084FF" size={16} />
+                )}
+              </View>
               <Text style={styles.headerSub} numberOfLines={1}>
                 {statusText}
               </Text>
@@ -1045,6 +1096,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                         />
                       )}
 
+                      {/* Shared Whole Book OR Single Chapter Card */}
                       {item.bookId && (
                         <TouchableOpacity
                           style={styles.bookBubbleCard}
@@ -1054,7 +1106,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                               return toggleMessageSelection(item.id);
                             navigation.navigate("MainTabs", {
                               screen: "Syllabus",
-                              params: { openItemId: item.bookId },
+                              params:
+                                item.wholeBook && item.bookKey
+                                  ? { openBookKey: item.bookKey }
+                                  : { openItemId: item.bookId },
                             });
                           }}
                         >
@@ -1076,7 +1131,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                                   { color: themeColor },
                                 ]}
                               >
-                                Tap to read book
+                                {item.wholeBook
+                                  ? "Tap to view full book"
+                                  : "Tap to read chapter"}
                               </Text>
                             </View>
                             <TouchableOpacity
@@ -1254,8 +1311,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
-      {/* Fixed Slide-Up Options Above Rotating + Icon (Zero stray text / touch leaks) */}
-      {attachMenuOpen && !isCommunityReadOnly && (
+      {/* Slide-Up Options Floating Above Rotating + Icon */}
+      {attachMenuOpen && !isInputLocked && (
         <Animated.View
           style={[
             styles.slideUpAttachMenu,
@@ -1316,11 +1373,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </Animated.View>
       )}
 
-      {/* Bottom Input Bar */}
-      {isCommunityReadOnly ? (
+      {/* Bottom Input Bar OR Admin-Only Locked Banner */}
+      {isInputLocked ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
-            Only selected creators can post • Tap Comments on any post to reply
+            {isGroupRestricted
+              ? "Only group admins can send messages"
+              : "Only selected creators can post • Tap Comments on any post to reply"}
           </Text>
         </View>
       ) : (
@@ -1523,7 +1582,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       </HalfBottomSheet>
 
-      {/* Top-Bar Click: Curved Theme Card Chat Details + Custom Themes + Shared Media/Links/Books */}
+      {/* Top-Bar Click: Curved Theme Card Chat Details + Group Rules/Admins + Members List + Shared Media/Links/Books */}
       <Modal
         visible={infoOpen}
         animationType="slide"
@@ -1567,7 +1626,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     style={styles.bigPfp}
                   />
                 </TouchableOpacity>
-                <Text style={styles.infoName}>{title}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Text style={styles.infoName}>{title}</Text>
+                  {otherUserLive?.isVerified && (
+                    <BadgeCheck color="#FFFFFF" fill="#0084FF" size={20} />
+                  )}
+                </View>
                 <Text style={styles.infoSub}>{statusText}</Text>
                 {chatMeta?.description ? (
                   <Text style={styles.infoDesc}>{chatMeta.description}</Text>
@@ -1576,6 +1640,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
 
             <View style={{ paddingHorizontal: 18, paddingTop: 18 }}>
+              {/* Custom Chat Themes */}
               <Text style={styles.settingGroupLabel}>CUSTOM CHAT THEME</Text>
               <ScrollView
                 horizontal
@@ -1610,6 +1675,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 ))}
               </ScrollView>
 
+              {/* Quick Settings Row */}
               <View style={styles.settingsRow}>
                 <TouchableOpacity
                   style={styles.settingChip}
@@ -1646,6 +1712,173 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 </TouchableOpacity>
               </View>
 
+              {/* Group Settings, Rules, and Group / Community Members List */}
+              {(type === "GROUP" || type === "COMMUNITY") && (
+                <View style={{ marginBottom: 18 }}>
+                  {type === "GROUP" && isGroupAdmin && (
+                    <View style={styles.groupAdminBox}>
+                      <Text style={styles.settingGroupLabel}>
+                        GROUP SETTINGS & RULES
+                      </Text>
+
+                      <View style={styles.switchRow}>
+                        <Text style={styles.switchLabel}>
+                          Only Admins Can Send Messages
+                        </Text>
+                        <Switch
+                          value={!!chatMeta?.onlyAdminsCanSend}
+                          onValueChange={(val) =>
+                            updateDoc(doc(db, "chats", chatId), {
+                              onlyAdminsCanSend: val,
+                            })
+                          }
+                          trackColor={{ false: "#1E293B", true: themeColor }}
+                          thumbColor="#FFFFFF"
+                        />
+                      </View>
+
+                      <TextInput
+                        style={styles.rulesInput}
+                        placeholder="Write group rules..."
+                        placeholderTextColor="#64748B"
+                        value={rulesDraft}
+                        onChangeText={setRulesDraft}
+                        multiline
+                      />
+                      <TouchableOpacity
+                        style={[
+                          styles.saveRulesBtn,
+                          { backgroundColor: themeColor },
+                        ]}
+                        onPress={saveGroupRules}
+                      >
+                        <Text
+                          style={{
+                            color: "#FFFFFF",
+                            fontWeight: "700",
+                            fontSize: 13,
+                          }}
+                        >
+                          {rulesSavedToast ? "Rules Saved ✓" : "Save Rules"}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {chatMeta?.rules ? (
+                    <View style={styles.rulesDisplayBox}>
+                      <Text style={styles.settingGroupLabel}>RULES</Text>
+                      <Text style={{ color: "#CBD5E1", fontSize: 13 }}>
+                        {chatMeta.rules}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  <Text style={styles.settingGroupLabel}>
+                    MEMBERS ({(chatMeta?.participants || []).length})
+                  </Text>
+                  {(chatMeta?.participants || []).map((uid) => {
+                    const u = allUsersMap[uid];
+                    if (!u) return null;
+                    const memberIsOwner =
+                      uid === (chatMeta?.adminId || adminId);
+                    const memberIsAdmin = groupAdminsList.includes(uid);
+                    const memberCanPostComm = specialPosters.includes(uid);
+
+                    return (
+                      <View key={uid} style={styles.memberRow}>
+                        <Image
+                          source={{ uri: u.photoUrl }}
+                          style={styles.memberRowAvatar}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                          >
+                            <Text style={styles.memberRowName}>
+                              {u.username}
+                            </Text>
+                            {u.isVerified && (
+                              <BadgeCheck color="#0084FF" size={14} />
+                            )}
+                          </View>
+                          <Text style={styles.memberRowSub}>
+                            {memberIsOwner
+                              ? "Owner"
+                              : type === "GROUP" && memberIsAdmin
+                              ? "Group Admin"
+                              : type === "COMMUNITY" && memberCanPostComm
+                              ? "Allowed Poster"
+                              : u.customUid}
+                          </Text>
+                        </View>
+
+                        {/* Group Owner can promote/demote Admins */}
+                        {type === "GROUP" && isGroupOwner && !memberIsOwner && (
+                          <TouchableOpacity
+                            style={[
+                              styles.roleToggleBtn,
+                              {
+                                backgroundColor: memberIsAdmin
+                                  ? "#0B111A"
+                                  : themeColor,
+                                borderColor: themeColor,
+                              },
+                            ]}
+                            onPress={() =>
+                              updateDoc(doc(db, "chats", chatId), {
+                                groupAdmins: memberIsAdmin
+                                  ? arrayRemove(uid)
+                                  : arrayUnion(uid),
+                              })
+                            }
+                          >
+                            <ShieldCheck color="#FFFFFF" size={13} />
+                            <Text style={styles.roleToggleText}>
+                              {memberIsAdmin ? "Remove Admin" : "Make Admin"}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+
+                        {/* Community Owner can grant/revoke Special Poster permission */}
+                        {type === "COMMUNITY" &&
+                          isGroupOwner &&
+                          !memberIsOwner && (
+                            <TouchableOpacity
+                              style={[
+                                styles.roleToggleBtn,
+                                {
+                                  backgroundColor: memberCanPostComm
+                                    ? "#0B111A"
+                                    : themeColor,
+                                  borderColor: themeColor,
+                                },
+                              ]}
+                              onPress={() =>
+                                updateDoc(doc(db, "chats", chatId), {
+                                  specialAdmins: memberCanPostComm
+                                    ? arrayRemove(uid)
+                                    : arrayUnion(uid),
+                                })
+                              }
+                            >
+                              <ShieldCheck color="#FFFFFF" size={13} />
+                              <Text style={styles.roleToggleText}>
+                                {memberCanPostComm ? "Revoke Post" : "Allow Post"}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Shared Media / Links / Books Tabs */}
               <View style={styles.sharedTabs}>
                 {["MEDIA", "LINKS", "BOOKS"].map((tab) => (
                   <TouchableOpacity
@@ -1717,7 +1950,10 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                           setInfoOpen(false);
                           navigation.navigate("MainTabs", {
                             screen: "Syllabus",
-                            params: { openItemId: m.bookId },
+                            params:
+                              m.wholeBook && m.bookKey
+                                ? { openBookKey: m.bookKey }
+                                : { openItemId: m.bookId },
                           });
                         }}
                       >
@@ -1799,7 +2035,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onSend={handleEditedMediaSend}
       />
 
-      {/* Clean Fullscreen Image Viewer (ONLY Image + 3 Dots [Save, Delete for me, Unsend] + Zoom + Swipe) */}
+      {/* Clean Fullscreen Image Viewer */}
       <FullscreenImageViewerModal
         visible={viewerState.visible}
         images={allChatViewerImages}
@@ -2148,7 +2384,12 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     marginBottom: 4,
   },
-  bookBubbleCover: { width: "100%", height: 150, resizeMode: "cover", borderWidth: 0 },
+  bookBubbleCover: {
+    width: "100%",
+    height: 150,
+    resizeMode: "cover",
+    borderWidth: 0,
+  },
   bookBubbleFooter: { flexDirection: "row", alignItems: "center", padding: 8 },
   bookBubbleTitle: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
   bookBubbleSub: { fontSize: 11, fontWeight: "600" },
@@ -2357,11 +2598,7 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 32,
     borderBottomRightRadius: 32,
   },
-  infoTopNav: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
+  infoTopNav: { flexDirection: "row", alignItems: "center", gap: 10 },
   infoHeaderTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
   bigPfp: {
     width: 104,
@@ -2416,6 +2653,67 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   settingChipText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  groupAdminBox: {
+    backgroundColor: "#0B111A",
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    marginBottom: 14,
+  },
+  switchRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  switchLabel: { color: "#FFFFFF", fontSize: 13, fontWeight: "700", flex: 1 },
+  rulesInput: {
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 10,
+    padding: 10,
+    color: "#FFFFFF",
+    fontSize: 13,
+    minHeight: 62,
+    textAlignVertical: "top",
+    marginBottom: 8,
+  },
+  saveRulesBtn: {
+    paddingVertical: 10,
+    borderRadius: 10,
+    alignItems: "center",
+  },
+  rulesDisplayBox: {
+    backgroundColor: "#0B111A",
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    marginBottom: 14,
+  },
+  memberRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#0F172A",
+  },
+  memberRowAvatar: { width: 40, height: 40, borderRadius: 20 },
+  memberRowName: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
+  memberRowSub: { color: "#64748B", fontSize: 11, marginTop: 1 },
+  roleToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  roleToggleText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   sharedTabs: {
     flexDirection: "row",
     width: "100%",
