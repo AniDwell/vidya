@@ -1,14 +1,34 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  View, Text, Modal, TouchableOpacity, TextInput, ActivityIndicator, ScrollView, Image, StyleSheet
+  View,
+  Text,
+  Modal,
+  TouchableOpacity,
+  TextInput,
+  ActivityIndicator,
+  ScrollView,
+  Image,
+  StyleSheet,
 } from "react-native";
 import { WebView } from "react-native-webview";
 import {
-  X, FlipHorizontal, RotateCcw, Crop, Type, PenTool, Send, Eye, Pipette, Smile, Palette, Trash2
+  X,
+  FlipHorizontal,
+  RotateCcw,
+  Crop,
+  Type,
+  PenTool,
+  Send,
+  Eye,
+  Pipette,
+  Smile,
+  Palette,
+  Trash2,
 } from "lucide-react-native";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../config/firebase";
 import { HalfBottomSheet } from "./BottomSheetModal";
+import { EMOJI_CATEGORIES } from "../constants/emojis";
 
 const FONT_OPTIONS = [
   { label: "Modern", css: "sans-serif" },
@@ -17,8 +37,6 @@ const FONT_OPTIONS = [
   { label: "Script", css: "cursive" },
   { label: "Impact", css: "Impact, sans-serif" },
 ];
-
-const QUICK_STICKERS = ["🔥", "❤️", "💯", "📚", "✨", "🎯", "🧠", "⚡", "✅", "🚀", "💡", "👑"];
 
 const buildEditorHtml = (base64Img) => `
 <!DOCTYPE html>
@@ -48,7 +66,6 @@ const buildEditorHtml = (base64Img) => `
   let strokes = [];
   let currentStroke = null;
 
-  // Items: { id, kind:'text'|'sticker', text, color, bgColor, font, x, y, angle, scale, imgObj }
   let items = [];
   let selectedId = null;
   let draggingItem = false;
@@ -56,9 +73,13 @@ const buildEditorHtml = (base64Img) => `
   let tapStartTime = 0;
   let tapMoved = false;
 
-  // Pinch zoom & pan on canvas
+  // 2-Finger Gesture State (Zoom + Rotate selected item OR zoom canvas)
   let viewZoom = 1, viewPanX = 0, viewPanY = 0;
-  let pinchStartDist = 0, pinchStartZoom = 1;
+  let twoFingerStartDist = 0;
+  let twoFingerStartAngle = 0;
+  let itemStartScale = 1;
+  let itemStartAngle = 0;
+  let pinchStartViewZoom = 1;
 
   img.onload = () => render();
 
@@ -90,7 +111,6 @@ const buildEditorHtml = (base64Img) => `
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
     ctx.restore();
 
-    // Draw doodles
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     strokes.forEach((s) => {
@@ -101,7 +121,6 @@ const buildEditorHtml = (base64Img) => `
       ctx.stroke();
     });
 
-    // Draw texts & stickers
     items.forEach((it) => {
       ctx.save();
       const px = it.x * c.width;
@@ -112,7 +131,7 @@ const buildEditorHtml = (base64Img) => `
       ctx.scale(sc, sc);
 
       if (it.kind === 'text') {
-        const fontSize = 34;
+        const fontSize = 36;
         ctx.font = 'bold ' + fontSize + 'px ' + (it.font || 'sans-serif');
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -138,14 +157,14 @@ const buildEditorHtml = (base64Img) => `
         it._hitH = boxH * sc;
       } else if (it.kind === 'sticker') {
         if (it.emoji) {
-          ctx.font = '76px sans-serif';
+          ctx.font = '82px sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(it.emoji, 0, 0);
-          it._hitW = 84 * sc;
-          it._hitH = 84 * sc;
+          it._hitW = 90 * sc;
+          it._hitH = 90 * sc;
         } else if (it.imgObj && it.imgObj.complete) {
-          const sz = 130;
+          const sz = 135;
           ctx.drawImage(it.imgObj, -sz / 2, -sz / 2, sz, sz);
           it._hitW = sz * sc;
           it._hitH = sz * sc;
@@ -155,8 +174,8 @@ const buildEditorHtml = (base64Img) => `
       if (it.id === selectedId && !window._exporting) {
         ctx.strokeStyle = '#0084FF';
         ctx.lineWidth = 2.5;
-        const hw = (it._hitW || 100) / sc + 12;
-        const hh = (it._hitH || 50) / sc + 12;
+        const hw = (it._hitW || 100) / sc + 14;
+        const hh = (it._hitH || 50) / sc + 14;
         ctx.strokeRect(-hw / 2, -hh / 2, hw, hh);
       }
       ctx.restore();
@@ -178,8 +197,8 @@ const buildEditorHtml = (base64Img) => `
       const it = items[idx];
       const ix = it.x * c.width;
       const iy = it.y * c.height;
-      const hw = (it._hitW || 110) * 0.65;
-      const hh = (it._hitH || 60) * 0.65;
+      const hw = Math.max(70, (it._hitW || 120) * 0.75);
+      const hh = Math.max(50, (it._hitH || 70) * 0.75);
       if (Math.abs(cx - ix) <= hw && Math.abs(cy - iy) <= hh) {
         return it;
       }
@@ -198,8 +217,6 @@ const buildEditorHtml = (base64Img) => `
         color: it.color || '#FFFFFF',
         bgColor: it.bgColor || 'transparent',
         font: it.font || 'sans-serif',
-        angle: it.angle || 0,
-        scale: it.scale || 1,
       } : null
     }));
   }
@@ -208,10 +225,18 @@ const buildEditorHtml = (base64Img) => `
     if (e.touches.length === 2) {
       draggingItem = false;
       currentStroke = null;
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDist = Math.hypot(dx, dy);
-      pinchStartZoom = viewZoom;
+      const dx = e.touches[1].clientX - e.touches[0].clientX;
+      const dy = e.touches[1].clientY - e.touches[0].clientY;
+      twoFingerStartDist = Math.hypot(dx, dy) || 1;
+      twoFingerStartAngle = Math.atan2(dy, dx) * 180 / Math.PI;
+
+      const activeItem = items.find((x) => x.id === selectedId);
+      if (activeItem) {
+        itemStartScale = activeItem.scale || 1;
+        itemStartAngle = activeItem.angle || 0;
+      } else {
+        pinchStartViewZoom = viewZoom;
+      }
       return;
     }
 
@@ -252,12 +277,23 @@ const buildEditorHtml = (base64Img) => `
 
   document.getElementById('wrap').addEventListener('touchmove', (e) => {
     if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      viewZoom = Math.max(1, Math.min(4, pinchStartZoom * (dist / (pinchStartDist || 1))));
-      if (viewZoom === 1) { viewPanX = 0; viewPanY = 0; }
-      applyViewTransform();
+      const dx = e.touches[1].clientX - e.touches[0].clientX;
+      const dy = e.touches[1].clientY - e.touches[0].clientY;
+      const dist = Math.hypot(dx, dy) || 1;
+      const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+
+      const activeItem = items.find((x) => x.id === selectedId);
+      if (activeItem) {
+        // 2-finger pinch zoom & rotate on selected text/sticker
+        activeItem.scale = Math.max(0.35, Math.min(4.0, itemStartScale * (dist / twoFingerStartDist)));
+        activeItem.angle = (itemStartAngle + (angle - twoFingerStartAngle)) % 360;
+        render();
+      } else {
+        // 2-finger zoom on entire image
+        viewZoom = Math.max(1, Math.min(4, pinchStartViewZoom * (dist / twoFingerStartDist)));
+        if (viewZoom <= 1.02) { viewZoom = 1; viewPanX = 0; viewPanY = 0; }
+        applyViewTransform();
+      }
       return;
     }
 
@@ -292,14 +328,10 @@ const buildEditorHtml = (base64Img) => `
     currentStroke = null;
   });
 
-  window.setMode = (m, col) => {
-    mode = m;
-    if (col) brushColor = col;
-  };
+  window.setMode = (m, col) => { mode = m; if (col) brushColor = col; };
   window.setBrushColor = (col) => { brushColor = col; };
   window.toggleFlip = () => { flipH = !flipH; render(); };
   window.cycleCrop = () => { cropMode = (cropMode + 1) % 3; render(); };
-  window.resetZoom = () => { viewZoom = 1; viewPanX = 0; viewPanY = 0; applyViewTransform(); };
 
   window.upsertText = (payload) => {
     if (payload.id) {
@@ -356,15 +388,6 @@ const buildEditorHtml = (base64Img) => `
     render();
   };
 
-  window.updateSelectedTransform = (deltaAngle, deltaScale) => {
-    const it = items.find((x) => x.id === selectedId);
-    if (!it) return;
-    if (deltaAngle !== null) it.angle = ((it.angle || 0) + deltaAngle) % 360;
-    if (deltaScale !== null) it.scale = Math.max(0.4, Math.min(3, (it.scale || 1) + deltaScale));
-    notifySelection();
-    render();
-  };
-
   window.deleteSelected = () => {
     if (!selectedId) return;
     items = items.filter((x) => x.id !== selectedId);
@@ -393,7 +416,6 @@ const buildEditorHtml = (base64Img) => `
 </html>
 `;
 
-// Interactive HSL Color Wheel + Hex Output
 function ColorWheelPicker({ activeColor, onSelectColor, onStartDropper }) {
   const [hue, setHue] = useState(210);
   const [light, setLight] = useState(50);
@@ -414,29 +436,53 @@ function ColorWheelPicker({ activeColor, onSelectColor, onStartDropper }) {
 
   return (
     <View style={styles.wheelBox}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 8,
+        }}
+      >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <View style={[styles.colorPreviewDot, { backgroundColor: activeColor }]} />
-          <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700", fontFamily: "monospace" }}>
+          <View
+            style={[styles.colorPreviewDot, { backgroundColor: activeColor }]}
+          />
+          <Text
+            style={{
+              color: "#FFFFFF",
+              fontSize: 12,
+              fontWeight: "700",
+              fontFamily: "monospace",
+            }}
+          >
             {activeColor}
           </Text>
         </View>
         {onStartDropper && (
-          <TouchableOpacity style={styles.dropperChip} onPress={onStartDropper}>
+          <TouchableOpacity
+            style={styles.dropperChip}
+            onPress={onStartDropper}
+          >
             <Pipette color="#0084FF" size={14} />
-            <Text style={{ color: "#0084FF", fontSize: 11, fontWeight: "700" }}>Eyedropper</Text>
+            <Text style={{ color: "#0084FF", fontSize: 11, fontWeight: "700" }}>
+              Eyedropper
+            </Text>
           </TouchableOpacity>
         )}
       </View>
 
-      {/* Color Wheel Hue Ring Bar */}
       <View style={styles.hueRow}>
         {HUES.map((h) => {
           const swatch = hslToHex(h, 95, 52);
           return (
             <TouchableOpacity
               key={h}
-              style={[styles.hueSegment, { backgroundColor: swatch }, hue === h && styles.swatchSelected]}
+              style={[
+                styles.hueSegment,
+                { backgroundColor: swatch },
+                hue === h && styles.swatchSelected,
+              ]}
               onPress={() => {
                 setHue(h);
                 onSelectColor(hslToHex(h, 95, light));
@@ -446,10 +492,16 @@ function ColorWheelPicker({ activeColor, onSelectColor, onStartDropper }) {
         })}
       </View>
 
-      {/* Shade / Lightness Strip + Pure Black/White */}
       <View style={styles.hueRow}>
         <TouchableOpacity
-          style={[styles.hueSegment, { backgroundColor: "#000000", borderWidth: 1, borderColor: "#334155" }]}
+          style={[
+            styles.hueSegment,
+            {
+              backgroundColor: "#000000",
+              borderWidth: 1,
+              borderColor: "#334155",
+            },
+          ]}
           onPress={() => onSelectColor("#000000")}
         />
         {LIGHTS.map((l) => {
@@ -472,30 +524,33 @@ function ColorWheelPicker({ activeColor, onSelectColor, onStartDropper }) {
 
 const VIEW_MODES = [
   { key: "UNLIMITED", label: "Unlimited", limit: 0 },
-  { key: "ONCE", label: "View Once", limit: 1 },
-  { key: "TWICE", label: "View Twice", limit: 2 },
+  { key: "ONCE", label: "1", title: "View Once", limit: 1 },
+  { key: "TWICE", label: "2", title: "View Twice", limit: 2 },
 ];
 
-export default function MediaEditorModal({ visible, base64Image, onClose, onSend }) {
+export default function MediaEditorModal({
+  visible,
+  base64Image,
+  onClose,
+  onSend,
+}) {
   const [drawActive, setDrawActive] = useState(false);
   const [dropperActive, setDropperActive] = useState(false);
   const [brushColor, setBrushColor] = useState("#0084FF");
   const [wheelOpen, setWheelOpen] = useState(false);
 
-  // Text / Notes Editor State
   const [textModal, setTextModal] = useState(false);
   const [editingTextId, setEditingTextId] = useState(null);
   const [textInput, setTextInput] = useState("");
   const [textColor, setTextColor] = useState("#FFFFFF");
   const [textBg, setTextBg] = useState("rgba(0,0,0,0.7)");
   const [textFont, setTextFont] = useState("sans-serif");
-  const [textColorTarget, setTextColorTarget] = useState("TEXT"); // "TEXT" | "BG"
+  const [textColorTarget, setTextColorTarget] = useState("TEXT");
 
-  // Selected Canvas Item (for rotation, scale, delete)
   const [selectedItem, setSelectedItem] = useState(null);
 
-  // Stickers Sheet
   const [stickerOpen, setStickerOpen] = useState(false);
+  const [emojiCatIdx, setEmojiCatIdx] = useState(0);
   const [publicPacks, setPublicPacks] = useState([]);
 
   const [viewModeIdx, setViewModeIdx] = useState(0);
@@ -547,7 +602,6 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        {/* Top Toolbar */}
         <View style={styles.topBar}>
           <TouchableOpacity onPress={onClose} style={styles.toolBtn}>
             <X color="#FFFFFF" size={20} />
@@ -556,13 +610,17 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
           <View style={styles.toolsRow}>
             <TouchableOpacity
               style={styles.toolBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.cycleCrop(); true;")}
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.cycleCrop(); true;")
+              }
             >
               <Crop color="#FFFFFF" size={18} />
             </TouchableOpacity>
             <TouchableOpacity
               style={styles.toolBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.toggleFlip(); true;")}
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.toggleFlip(); true;")
+              }
             >
               <FlipHorizontal color="#FFFFFF" size={18} />
             </TouchableOpacity>
@@ -588,7 +646,10 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
             <TouchableOpacity style={styles.toolBtn} onPress={openNewTextModal}>
               <Type color="#FFFFFF" size={18} />
             </TouchableOpacity>
-            <TouchableOpacity style={styles.toolBtn} onPress={() => setStickerOpen(true)}>
+            <TouchableOpacity
+              style={styles.toolBtn}
+              onPress={() => setStickerOpen(true)}
+            >
               <Smile color="#FFFFFF" size={18} />
             </TouchableOpacity>
             <TouchableOpacity
@@ -604,23 +665,23 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
           </View>
         </View>
 
-        {/* Dropper Active Banner */}
         {dropperActive && (
           <View style={styles.dropperBanner}>
             <Pipette color="#0084FF" size={15} />
             <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>
-              Tap anywhere on the image to pick color
+              Tap anywhere on image to pick pixel color
             </Text>
           </View>
         )}
 
-        {/* Color Wheel + Eyedropper Bar */}
         {wheelOpen && (
           <ColorWheelPicker
             activeColor={brushColor}
             onSelectColor={(hex) => {
               setBrushColor(hex);
-              webRef.current?.injectJavaScript(`window.setBrushColor('${hex}'); true;`);
+              webRef.current?.injectJavaScript(
+                `window.setBrushColor('${hex}'); true;`
+              );
             }}
             onStartDropper={() => {
               setDropperActive(true);
@@ -630,7 +691,44 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
           />
         )}
 
-        {/* Canvas Workspace (Supports 2-Finger Pinch Zoom + Drag + Doodle + Dropper) */}
+        {/* Gesture Hint Strip when Text/Sticker is selected */}
+        {selectedItem && (
+          <View style={styles.gestureHintBar}>
+            <Text style={{ color: "#94A3B8", fontSize: 11 }}>
+              Drag with 1 finger • Pinch & twist with 2 fingers to zoom & rotate
+            </Text>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              {selectedItem.kind === "text" && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setEditingTextId(selectedItem.id);
+                    setTextInput(selectedItem.text);
+                    setTextColor(selectedItem.color);
+                    setTextBg(selectedItem.bgColor);
+                    setTextFont(selectedItem.font);
+                    setTextModal(true);
+                  }}
+                >
+                  <Text
+                    style={{ color: "#0084FF", fontWeight: "700", fontSize: 12 }}
+                  >
+                    Edit
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                onPress={() =>
+                  webRef.current?.injectJavaScript(
+                    "window.deleteSelected(); true;"
+                  )
+                }
+              >
+                <Trash2 color="#EF4444" size={16} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
         <View style={{ flex: 1 }}>
           <WebView
             ref={webRef}
@@ -672,65 +770,22 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
           />
         </View>
 
-        {/* Selected Text / Sticker Transform Bar (Rotate Freely, Resize, Edit, Delete) */}
-        {selectedItem && (
-          <View style={styles.transformBar}>
-            <TouchableOpacity
-              style={styles.trBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.updateSelectedTransform(-15, null); true;")}
-            >
-              <Text style={styles.trText}>↺ -15°</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.trBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.updateSelectedTransform(15, null); true;")}
-            >
-              <Text style={styles.trText}>↻ +15°</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.trBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.updateSelectedTransform(null, -0.15); true;")}
-            >
-              <Text style={styles.trText}>A-</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.trBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.updateSelectedTransform(null, 0.15); true;")}
-            >
-              <Text style={styles.trText}>A+</Text>
-            </TouchableOpacity>
-            {selectedItem.kind === "text" && (
-              <TouchableOpacity
-                style={styles.trBtn}
-                onPress={() => {
-                  setEditingTextId(selectedItem.id);
-                  setTextInput(selectedItem.text);
-                  setTextColor(selectedItem.color);
-                  setTextBg(selectedItem.bgColor);
-                  setTextFont(selectedItem.font);
-                  setTextModal(true);
-                }}
-              >
-                <Text style={[styles.trText, { color: "#0084FF" }]}>Edit</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity
-              style={styles.trBtn}
-              onPress={() => webRef.current?.injectJavaScript("window.deleteSelected(); true;")}
-            >
-              <Trash2 color="#EF4444" size={16} />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Bottom Caption + View Limit + Share to Chat */}
+        {/* Bottom Caption + Instagram View-Once/Twice Circle Pill + Share to Chat */}
         <View style={styles.bottomBar}>
           <TouchableOpacity
             style={styles.viewModeChip}
             onPress={() => setViewModeIdx((i) => (i + 1) % VIEW_MODES.length)}
           >
-            <Eye color="#0084FF" size={15} />
-            <Text style={styles.viewModeText}>{currentMode.label}</Text>
+            {currentMode.limit > 0 ? (
+              <View style={styles.instaViewCircle}>
+                <Text style={styles.instaViewNum}>{currentMode.limit}</Text>
+              </View>
+            ) : (
+              <Eye color="#0084FF" size={15} />
+            )}
+            <Text style={styles.viewModeText}>
+              {currentMode.title || currentMode.label}
+            </Text>
           </TouchableOpacity>
 
           <TextInput
@@ -741,17 +796,38 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
             onChangeText={setCaption}
           />
 
-          <TouchableOpacity style={styles.sendBtn} onPress={handleSend} disabled={sending}>
-            {sending ? <ActivityIndicator color="#FFF" size="small" /> : <Send color="#FFF" size={18} />}
+          <TouchableOpacity
+            style={styles.sendBtn}
+            onPress={handleSend}
+            disabled={sending}
+          >
+            {sending ? (
+              <ActivityIndicator color="#FFF" size="small" />
+            ) : (
+              <Send color="#FFF" size={18} />
+            )}
           </TouchableOpacity>
         </View>
 
-        {/* Rich Text / Note Composer Modal (Fonts + Text Color + Text Background + Color Wheel) */}
-        <Modal visible={textModal} transparent animationType="slide" onRequestClose={() => setTextModal(false)}>
+        {/* Rich Text / Note Composer Modal */}
+        <Modal
+          visible={textModal}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setTextModal(false)}
+        >
           <View style={styles.textModalOverlay}>
             <View style={styles.textCard}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 10 }}>
-                <Text style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "700" }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "space-between",
+                  marginBottom: 10,
+                }}
+              >
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 16, fontWeight: "700" }}
+                >
                   {editingTextId ? "Edit Note / Text" : "Add Note / Text"}
                 </Text>
                 <TouchableOpacity onPress={() => setTextModal(false)}>
@@ -762,7 +838,11 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
               <TextInput
                 style={[
                   styles.noteInput,
-                  { color: textColor, backgroundColor: textBg === "transparent" ? "#000000" : textBg },
+                  {
+                    color: textColor,
+                    backgroundColor:
+                      textBg === "transparent" ? "#000000" : textBg,
+                  },
                 ]}
                 placeholder="Write your note or text..."
                 placeholderTextColor="#64748B"
@@ -771,39 +851,82 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
                 multiline
               />
 
-              {/* Font Selector */}
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 10 }}
+              >
                 {FONT_OPTIONS.map((f) => (
                   <TouchableOpacity
                     key={f.css}
-                    style={[styles.fontChip, textFont === f.css && styles.fontChipActive]}
+                    style={[
+                      styles.fontChip,
+                      textFont === f.css && styles.fontChipActive,
+                    ]}
                     onPress={() => setTextFont(f.css)}
                   >
-                    <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>{f.label}</Text>
+                    <Text
+                      style={{
+                        color: "#FFFFFF",
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {f.label}
+                    </Text>
                   </TouchableOpacity>
                 ))}
               </ScrollView>
 
-              {/* Toggle Text Color vs Background Color */}
               <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
                 <TouchableOpacity
-                  style={[styles.targetBtn, textColorTarget === "TEXT" && styles.targetBtnActive]}
+                  style={[
+                    styles.targetBtn,
+                    textColorTarget === "TEXT" && styles.targetBtnActive,
+                  ]}
                   onPress={() => setTextColorTarget("TEXT")}
                 >
-                  <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>Text Color</Text>
+                  <Text
+                    style={{
+                      color: "#FFFFFF",
+                      fontSize: 12,
+                      fontWeight: "700",
+                    }}
+                  >
+                    Text Color
+                  </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[styles.targetBtn, textColorTarget === "BG" && styles.targetBtnActive]}
+                  style={[
+                    styles.targetBtn,
+                    textColorTarget === "BG" && styles.targetBtnActive,
+                  ]}
                   onPress={() => setTextColorTarget("BG")}
                 >
-                  <Text style={{ color: "#FFFFFF", fontSize: 12, fontWeight: "700" }}>Background Color</Text>
+                  <Text
+                    style={{
+                      color: "#FFFFFF",
+                      fontSize: 12,
+                      fontWeight: "700",
+                    }}
+                  >
+                    Background
+                  </Text>
                 </TouchableOpacity>
                 {textColorTarget === "BG" && (
                   <TouchableOpacity
                     style={styles.targetBtn}
                     onPress={() => setTextBg("transparent")}
                   >
-                    <Text style={{ color: "#94A3B8", fontSize: 12, fontWeight: "700" }}>No Bg</Text>
+                    <Text
+                      style={{
+                        color: "#94A3B8",
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      No Bg
+                    </Text>
                   </TouchableOpacity>
                 )}
               </View>
@@ -816,49 +939,105 @@ export default function MediaEditorModal({ visible, base64Image, onClose, onSend
                 }}
               />
 
-              <TouchableOpacity style={styles.applyTextBtn} onPress={saveTextOverlay}>
-                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14 }}>Done</Text>
+              <TouchableOpacity
+                style={styles.applyTextBtn}
+                onPress={saveTextOverlay}
+              >
+                <Text
+                  style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14 }}
+                >
+                  Done
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
         </Modal>
 
-        {/* Stickers Drawer Inside Editor */}
-        <HalfBottomSheet visible={stickerOpen} onClose={() => setStickerOpen(false)} title="Add Sticker">
+        {/* Hardcoded Emoji & Public Sticker Drawer */}
+        <HalfBottomSheet
+          visible={stickerOpen}
+          onClose={() => setStickerOpen(false)}
+          title="Add Sticker / Emoji"
+        >
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ maxHeight: 38, marginBottom: 10 }}
+          >
+            {EMOJI_CATEGORIES.map((cat, idx) => (
+              <TouchableOpacity
+                key={cat.title}
+                style={[
+                  styles.fontChip,
+                  emojiCatIdx === idx && styles.fontChipActive,
+                ]}
+                onPress={() => setEmojiCatIdx(idx)}
+              >
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}
+                >
+                  {cat.title}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
           <ScrollView>
-            <Text style={{ color: "#94A3B8", fontSize: 11, fontWeight: "700", marginBottom: 8 }}>
-              QUICK STICKERS
-            </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
-              {QUICK_STICKERS.map((em) => (
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 8,
+                marginBottom: 16,
+              }}
+            >
+              {(EMOJI_CATEGORIES[emojiCatIdx]?.emojis || []).map((em, i) => (
                 <TouchableOpacity
-                  key={em}
+                  key={`${em}_${i}`}
                   style={styles.emojiStickerTile}
                   onPress={() => {
-                    webRef.current?.injectJavaScript(`window.addSticker({ emoji: '${em}' }); true;`);
+                    webRef.current?.injectJavaScript(
+                      `window.addSticker({ emoji: '${em}' }); true;`
+                    );
                     setStickerOpen(false);
                   }}
                 >
-                  <Text style={{ fontSize: 28 }}>{em}</Text>
+                  <Text style={{ fontSize: 26 }}>{em}</Text>
                 </TouchableOpacity>
               ))}
             </View>
 
             {publicPacks.map((pack) => (
               <View key={pack.id} style={{ marginBottom: 14 }}>
-                <Text style={{ color: "#94A3B8", fontSize: 11, fontWeight: "700", marginBottom: 6 }}>
+                <Text
+                  style={{
+                    color: "#94A3B8",
+                    fontSize: 11,
+                    fontWeight: "700",
+                    marginBottom: 6,
+                  }}
+                >
                   {pack.name}
                 </Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                <View
+                  style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}
+                >
                   {(pack.stickers || []).map((url, idx) => (
                     <TouchableOpacity
                       key={idx}
                       onPress={() => {
-                        webRef.current?.injectJavaScript(`window.addSticker({ url: ${JSON.stringify(url)} }); true;`);
+                        webRef.current?.injectJavaScript(
+                          `window.addSticker({ url: ${JSON.stringify(
+                            url
+                          )} }); true;`
+                        );
                         setStickerOpen(false);
                       }}
                     >
-                      <Image source={{ uri: url }} style={{ width: 64, height: 64, borderRadius: 10 }} />
+                      <Image
+                        source={{ uri: url }}
+                        style={{ width: 64, height: 64, borderRadius: 10 }}
+                      />
                     </TouchableOpacity>
                   ))}
                 </View>
@@ -903,13 +1082,29 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: "#0084FF",
   },
+  gestureHintBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#0B111A",
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
   wheelBox: {
     backgroundColor: "#0B111A",
     padding: 10,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
-  colorPreviewDot: { width: 20, height: 20, borderRadius: 10, borderWidth: 1, borderColor: "#FFFFFF" },
+  colorPreviewDot: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FFFFFF",
+  },
   dropperChip: {
     flexDirection: "row",
     alignItems: "center",
@@ -924,24 +1119,6 @@ const styles = StyleSheet.create({
   hueRow: { flexDirection: "row", gap: 6, marginBottom: 6 },
   hueSegment: { flex: 1, height: 24, borderRadius: 6 },
   swatchSelected: { borderWidth: 2, borderColor: "#FFFFFF" },
-  transformBar: {
-    flexDirection: "row",
-    justifyContent: "space-around",
-    alignItems: "center",
-    backgroundColor: "#0B111A",
-    paddingVertical: 8,
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-  },
-  trBtn: {
-    backgroundColor: "#000000",
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  trText: { color: "#FFFFFF", fontSize: 12, fontWeight: "700" },
   bottomBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -955,14 +1132,25 @@ const styles = StyleSheet.create({
   viewModeChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 5,
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#0084FF",
     paddingHorizontal: 9,
-    paddingVertical: 9,
-    borderRadius: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
+  instaViewCircle: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: "#0084FF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  instaViewNum: { color: "#0084FF", fontSize: 10, fontWeight: "800" },
   viewModeText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
   captionInput: {
     flex: 1,
@@ -982,7 +1170,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  textModalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.85)", justifyContent: "flex-end" },
+  textModalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.85)",
+    justifyContent: "flex-end",
+  },
   textCard: {
     backgroundColor: "#0B111A",
     borderTopLeftRadius: 20,
@@ -1029,9 +1221,9 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   emojiStickerTile: {
-    width: 54,
-    height: 54,
-    borderRadius: 12,
+    width: 48,
+    height: 48,
+    borderRadius: 10,
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
