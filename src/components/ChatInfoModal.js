@@ -18,14 +18,18 @@ import {
   Trash2,
   ShieldCheck,
   BadgeCheck,
+  User,
+  ChevronRight,
 } from "lucide-react-native";
 import {
   doc,
+  setDoc,
   updateDoc,
   arrayUnion,
   arrayRemove,
 } from "firebase/firestore";
 import { db } from "../config/firebase";
+import OtherUserProfileModal from "./OtherUserProfileModal";
 
 const ACCENT_BLUE = "#0084FF";
 
@@ -37,6 +41,7 @@ export default function ChatInfoModal({
   type,
   adminId,
   otherPhoto,
+  otherUid,
   otherUserLive,
   isOnlineNow,
   statusText,
@@ -46,6 +51,7 @@ export default function ChatInfoModal({
   sharedMedia,
   sharedLinks,
   sharedBooks,
+  navigation,
   onOpenPfp,
   onOpenImageViewer,
   onDeleteSharedItem,
@@ -54,6 +60,7 @@ export default function ChatInfoModal({
   const [infoTab, setInfoTab] = useState("MEDIA");
   const [rulesDraft, setRulesDraft] = useState("");
   const [rulesSavedToast, setRulesSavedToast] = useState(false);
+  const [viewedUserProfile, setViewedUserProfile] = useState(null);
 
   useEffect(() => {
     if (chatMeta?.rules !== undefined) {
@@ -68,6 +75,9 @@ export default function ChatInfoModal({
     isGroupOwner || groupAdminsList.includes(currentUser.firebaseUid);
   const specialPosters = chatMeta?.specialAdmins || [ownerId];
 
+  const resolvedDirectUser =
+    otherUserLive || (otherUid ? allUsersMap?.[otherUid] : null);
+
   const toggleChatFlag = async (field) => {
     const val = !!chatMeta?.[field]?.[currentUser.firebaseUid];
     await updateDoc(doc(db, "chats", chatId), {
@@ -79,6 +89,25 @@ export default function ChatInfoModal({
     await updateDoc(doc(db, "chats", chatId), { rules: rulesDraft.trim() });
     setRulesSavedToast(true);
     setTimeout(() => setRulesSavedToast(false), 1800);
+  };
+
+  const handleOpenDirectUserProfile = () => {
+    if (resolvedDirectUser) {
+      setViewedUserProfile(resolvedDirectUser);
+    } else if (otherUid) {
+      setViewedUserProfile({
+        firebaseUid: otherUid,
+        customUid: "EDU-USER",
+        username: title || "User",
+        photoUrl: otherPhoto || "",
+        bio: "Learning on Redo",
+        lastActive: otherUserLive?.lastActive,
+        isVerified: !!otherUserLive?.isVerified,
+        bioChannels: otherUserLive?.bioChannels || [],
+      });
+    } else if (onOpenPfp) {
+      onOpenPfp();
+    }
   };
 
   return (
@@ -93,7 +122,15 @@ export default function ChatInfoModal({
 
         <ScrollView contentContainerStyle={{ paddingBottom: 36 }}>
           <View style={styles.infoDarkHero}>
-            <TouchableOpacity onPress={onOpenPfp}>
+            <TouchableOpacity
+              onPress={() => {
+                if (type === "DIRECT") {
+                  handleOpenDirectUserProfile();
+                } else if (onOpenPfp) {
+                  onOpenPfp();
+                }
+              }}
+            >
               <Image
                 source={
                   otherPhoto
@@ -103,6 +140,7 @@ export default function ChatInfoModal({
                 style={styles.bigPfp}
               />
             </TouchableOpacity>
+
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Text style={styles.infoName}>{title}</Text>
               {otherUserLive?.isVerified && (
@@ -153,6 +191,21 @@ export default function ChatInfoModal({
                 </Text>
               </TouchableOpacity>
             </View>
+
+            {/* Direct Chat List Row: View Profile */}
+            {type === "DIRECT" && (
+              <TouchableOpacity
+                style={styles.viewProfileListRow}
+                activeOpacity={0.8}
+                onPress={handleOpenDirectUserProfile}
+              >
+                <View style={styles.viewProfileIconCircle}>
+                  <User color={ACCENT_BLUE} size={18} />
+                </View>
+                <Text style={styles.viewProfileListText}>View Profile</Text>
+                <ChevronRight color="#94A3B8" size={18} />
+              </TouchableOpacity>
+            )}
 
             {(type === "GROUP" || type === "COMMUNITY") && (
               <View style={{ marginBottom: 18 }}>
@@ -224,33 +277,50 @@ export default function ChatInfoModal({
 
                   return (
                     <View key={uid} style={styles.memberRow}>
-                      <Image
-                        source={{ uri: u.photoUrl }}
-                        style={styles.memberRowAvatar}
-                      />
-                      <View style={{ flex: 1 }}>
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 5,
-                          }}
-                        >
-                          <Text style={styles.memberRowName}>{u.username}</Text>
-                          {u.isVerified && (
-                            <BadgeCheck color={ACCENT_BLUE} size={14} />
-                          )}
+                      <TouchableOpacity
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 10,
+                          flex: 1,
+                        }}
+                        activeOpacity={0.8}
+                        onPress={() => setViewedUserProfile(u)}
+                      >
+                        <Image
+                          source={
+                            u.photoUrl
+                              ? { uri: u.photoUrl }
+                              : require("../../assets/icon.png")
+                          }
+                          style={styles.memberRowAvatar}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                          >
+                            <Text style={styles.memberRowName}>
+                              {u.username}
+                            </Text>
+                            {u.isVerified && (
+                              <BadgeCheck color={ACCENT_BLUE} size={14} />
+                            )}
+                          </View>
+                          <Text style={styles.memberRowSub}>
+                            {memberIsOwner
+                              ? "Owner"
+                              : type === "GROUP" && memberIsAdmin
+                              ? "Group Admin"
+                              : type === "COMMUNITY" && memberCanPostComm
+                              ? "Allowed Poster"
+                              : u.customUid}
+                          </Text>
                         </View>
-                        <Text style={styles.memberRowSub}>
-                          {memberIsOwner
-                            ? "Owner"
-                            : type === "GROUP" && memberIsAdmin
-                            ? "Group Admin"
-                            : type === "COMMUNITY" && memberCanPostComm
-                            ? "Allowed Poster"
-                            : u.customUid}
-                        </Text>
-                      </View>
+                      </TouchableOpacity>
 
                       {type === "GROUP" && isGroupOwner && !memberIsOwner && (
                         <TouchableOpacity
@@ -400,6 +470,51 @@ export default function ChatInfoModal({
             )}
           </View>
         </ScrollView>
+
+        <OtherUserProfileModal
+          visible={!!viewedUserProfile}
+          user={viewedUserProfile}
+          onClose={() => setViewedUserProfile(null)}
+          onMessagePress={async (targetUser) => {
+            if (
+              !targetUser?.firebaseUid ||
+              targetUser.firebaseUid === currentUser.firebaseUid
+            )
+              return;
+            const directChatId = [currentUser.firebaseUid, targetUser.firebaseUid]
+              .sort()
+              .join("_");
+            await setDoc(
+              doc(db, "chats", directChatId),
+              {
+                type: "DIRECT",
+                participants: [currentUser.firebaseUid, targetUser.firebaseUid],
+                userDetails: {
+                  [currentUser.firebaseUid]: {
+                    name: currentUser.username,
+                    photo: currentUser.photoUrl,
+                  },
+                  [targetUser.firebaseUid]: {
+                    name: targetUser.username,
+                    photo: targetUser.photoUrl,
+                  },
+                },
+                updatedAt: Date.now(),
+              },
+              { merge: true }
+            );
+            onClose();
+            if (navigation) {
+              navigation.navigate("ChatRoom", {
+                chatId: directChatId,
+                title: targetUser.username,
+                type: "DIRECT",
+                otherUid: targetUser.firebaseUid,
+                otherPhoto: targetUser.photoUrl,
+              });
+            }
+          }}
+        />
       </View>
     </Modal>
   );
@@ -455,7 +570,7 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     marginBottom: 10,
   },
-  settingsRow: { flexDirection: "row", gap: 8, width: "100%", marginBottom: 18 },
+  settingsRow: { flexDirection: "row", gap: 8, width: "100%", marginBottom: 14 },
   settingChip: {
     flex: 1,
     backgroundColor: "#0B111A",
@@ -467,6 +582,32 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   settingChipText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  viewProfileListRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 16,
+  },
+  viewProfileIconCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#07192E",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  viewProfileListText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+    flex: 1,
+  },
   groupAdminBox: {
     backgroundColor: "#0B111A",
     borderRadius: 14,
