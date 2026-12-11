@@ -10,7 +10,8 @@ export function isVideoUriOrUrl(val = "") {
     clean.endsWith(".mkv") ||
     clean.endsWith(".m3u8") ||
     clean.includes("video") ||
-    clean.includes("/stream") ||
+    clean.includes("/stream/") ||
+    clean.endsWith("/stream") ||
     clean.includes("/watch")
   );
 }
@@ -33,7 +34,7 @@ export function isPlayableStreamUrl(url = "") {
   return isVideoUriOrUrl(url) || isAudioUriOrUrl(url);
 }
 
-function extractStreamUrlFromResponse(rawText = "", baseUrl = "") {
+function extractStreamUrlFromResponse(rawText = "", baseUrl = "", fallbackMsgId = "") {
   const trimmed = (rawText || "").trim();
   if (!trimmed) return "";
 
@@ -49,13 +50,26 @@ function extractStreamUrlFromResponse(rawText = "", baseUrl = "") {
       parsed.watch_url ||
       parsed.watchUrl ||
       "";
-    if (!candidate) return "";
-    return candidate.startsWith("http")
-      ? candidate
-      : `${baseUrl}/${candidate.replace(/^\/+/, "")}`;
+
+    if (candidate) {
+      return candidate.startsWith("http")
+        ? candidate
+        : `${baseUrl}/${candidate.replace(/^\/+/, "")}`;
+    }
+
+    if (parsed.hash && (parsed.message_id || parsed.id || fallbackMsgId)) {
+      const mid = parsed.message_id || parsed.id || fallbackMsgId;
+      return `${baseUrl}/stream/${mid}?hash=${encodeURIComponent(parsed.hash)}`;
+    }
+    return "";
   } catch {
     const match = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
-    return match ? match[0] : "";
+    if (match) return match[0];
+
+    const relMatch = trimmed.match(/\/stream\/\d+(?:\?[^\s"'<>]+)?/i);
+    if (relMatch) return `${baseUrl}${relMatch[0]}`;
+
+    return "";
   }
 }
 
@@ -80,7 +94,11 @@ export async function resolveUrlViaHfSpace(payload) {
       if (!res.ok) continue;
 
       const textBody = await res.text();
-      const resolved = extractStreamUrlFromResponse(textBody, baseUrl);
+      const resolved = extractStreamUrlFromResponse(
+        textBody,
+        baseUrl,
+        payload.messageId
+      );
       if (resolved) return resolved;
     } catch {
       // Try next endpoint candidate
