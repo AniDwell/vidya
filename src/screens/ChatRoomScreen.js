@@ -11,7 +11,6 @@ import {
   StyleSheet,
 } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
-import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
 import * as MediaLibrary from "expo-media-library";
@@ -33,6 +32,7 @@ import {
   FolderInput,
   Bookmark,
   Trash2,
+  Ban,
   Check,
   X,
   MoreHorizontal,
@@ -75,6 +75,7 @@ import MediaEditorModal, {
   WhatsAppCameraModal,
   WhatsAppGalleryModal,
   FullscreenImageViewerModal,
+  convertUriToBase64,
 } from "../components/MediaEditorModal";
 import { EMOJI_CATEGORIES } from "../constants/emojis";
 
@@ -104,6 +105,63 @@ function WhiteDownArrowSvg() {
         strokeLinejoin="round"
       />
     </Svg>
+  );
+}
+
+// Instagram-Style Animated Typing Bubble (• • •)
+function InstaTypingBubble({ avatarUrl, senderName, showSenderName }) {
+  const d1 = useRef(new Animated.Value(0.35)).current;
+  const d2 = useRef(new Animated.Value(0.35)).current;
+  const d3 = useRef(new Animated.Value(0.35)).current;
+
+  useEffect(() => {
+    const pulse = (anim, delay) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(anim, {
+            toValue: 1,
+            duration: 320,
+            useNativeDriver: true,
+          }),
+          Animated.timing(anim, {
+            toValue: 0.35,
+            duration: 320,
+            useNativeDriver: true,
+          }),
+        ])
+      );
+
+    const a1 = pulse(d1, 0);
+    const a2 = pulse(d2, 160);
+    const a3 = pulse(d3, 320);
+    a1.start();
+    a2.start();
+    a3.start();
+    return () => {
+      a1.stop();
+      a2.stop();
+      a3.stop();
+    };
+  }, []);
+
+  return (
+    <View style={styles.typingRow}>
+      <Image
+        source={avatarUrl ? { uri: avatarUrl } : require("../../assets/icon.png")}
+        style={styles.msgAvatar}
+      />
+      <View style={styles.typingBubble}>
+        {showSenderName && senderName ? (
+          <Text style={styles.typingSenderText}>{senderName}</Text>
+        ) : null}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+          <Animated.View style={[styles.typingDot, { opacity: d1 }]} />
+          <Animated.View style={[styles.typingDot, { opacity: d2 }]} />
+          <Animated.View style={[styles.typingDot, { opacity: d3 }]} />
+        </View>
+      </View>
+    </View>
   );
 }
 
@@ -157,7 +215,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
   const [cameraOpen, setCameraOpen] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
-  const [editorBase64, setEditorBase64] = useState(null);
+  const [editorQueue, setEditorQueue] = useState([]);
   const [viewerState, setViewerState] = useState({ visible: false, index: 0 });
 
   const [tgUploadError, setTgUploadError] = useState("");
@@ -169,6 +227,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   });
 
   const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
+  const [confirmDeleteChat, setConfirmDeleteChat] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [mediaToDelete, setMediaToDelete] = useState(null);
   const [commentMsg, setCommentMsg] = useState(null);
@@ -217,7 +276,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     specialPosters.includes(currentUser.firebaseUid);
   const isCommunityReadOnly = type === "COMMUNITY" && !isCommunityAdmin;
 
-  const isInputLocked = isCommunityReadOnly || isGroupRestricted;
+  const isBlockedUser =
+    type === "DIRECT" &&
+    otherUid &&
+    (currentUser.blockedUsers || []).includes(otherUid);
+
+  const isInputLocked = isCommunityReadOnly || isGroupRestricted || isBlockedUser;
 
   const visibleMessages = useMemo(() => {
     const confirmed = messages.filter(
@@ -362,7 +426,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         [`typing.${currentUser.firebaseUid}`]:
           val.trim().length > 0 ? currentUser.username : null,
       }).catch(() => {});
-    }, 350);
+    }, 300);
   };
 
   const bumpMeta = async (previewText) => {
@@ -506,20 +570,40 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
-  const handleEditedMediaSend = async (dataUrl, { caption, viewLimit }) => {
-    setEditorBase64(null);
+  // Handles 1 or multiple edited images from MediaEditorModal
+  const handleEditedMediaSend = async (
+    dataUrlsOrSingle,
+    { caption, viewLimit }
+  ) => {
+    setEditorQueue([]);
+    const list = Array.isArray(dataUrlsOrSingle)
+      ? dataUrlsOrSingle
+      : [dataUrlsOrSingle];
+    if (list.length === 0) return;
+
     await sendWithOptimisticStatus({
       localPreviewPayload: {
         text: caption || "",
-        imageUrl: dataUrl,
+        imageUrl: list[0],
+        imageUrls: list.length > 1 ? list : null,
         viewLimit: viewLimit || 0,
       },
-      previewText: viewLimit
-        ? `Sent a View-${viewLimit}x photo`
-        : "Sent a photo",
+      previewText:
+        list.length > 1
+          ? `Sent ${list.length} photos`
+          : viewLimit
+          ? `Sent a View-${viewLimit}x photo`
+          : "Sent a photo",
       uploadFn: async () => {
-        const remoteUrl = await uploadImageToHost(dataUrl, true);
-        return { imageUrl: remoteUrl };
+        const uploadedUrls = [];
+        for (const dUrl of list) {
+          const remoteUrl = await uploadImageToHost(dUrl, true);
+          uploadedUrls.push(remoteUrl);
+        }
+        return {
+          imageUrl: uploadedUrls[0],
+          imageUrls: uploadedUrls.length > 1 ? uploadedUrls : null,
+        };
       },
     });
   };
@@ -748,6 +832,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     });
   };
 
+  const handleToggleBlockUser = async () => {
+    if (!otherUid) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const nextBlocked = !isBlockedUser;
+    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
+      blockedUsers: nextBlocked
+        ? arrayUnion(otherUid)
+        : arrayRemove(otherUid),
+    }).catch(() => {});
+    await updateDoc(doc(db, "chats", chatId), {
+      [`blockedBy.${currentUser.firebaseUid}`]: nextBlocked,
+    }).catch(() => {});
+    setDotsMenuOpen(false);
+  };
+
   const addStickerToNewPack = async () => {
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
@@ -772,18 +871,24 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     setNewPackStickers([]);
   };
 
-  const activeTypers = Object.entries(chatMeta?.typing || {})
+  // Active typers (excluding current user) for Instagram typing bubble
+  const typingUsers = Object.entries(chatMeta?.typing || {})
     .filter(([uid, name]) => uid !== currentUser.firebaseUid && !!name)
-    .map(([, name]) => name);
+    .map(([uid, name]) => ({
+      uid,
+      name,
+      photo:
+        allUsersMap[uid]?.photoUrl ||
+        chatMeta?.userDetails?.[uid]?.photo ||
+        otherPhoto,
+    }));
 
   const isOnlineNow =
     otherUserLive?.lastActive &&
     Date.now() - otherUserLive.lastActive < 120000;
 
   const statusText =
-    activeTypers.length > 0
-      ? `${activeTypers.join(", ")} is typing...`
-      : type === "DIRECT" && otherUserLive?.lastActive
+    type === "DIRECT" && otherUserLive?.lastActive
       ? formatLastOnline(otherUserLive.lastActive)
       : type === "GROUP" || type === "COMMUNITY"
       ? `${(chatMeta?.participants || []).length} members${
@@ -902,11 +1007,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 )}
               </View>
               <Text
-                style={[
-                  styles.headerSub,
-                  isOnlineNow && { color: "#22C55E" },
-                  activeTypers.length > 0 && { color: ACCENT_BLUE },
-                ]}
+                style={[styles.headerSub, isOnlineNow && { color: "#22C55E" }]}
                 numberOfLines={1}
               >
                 {statusText}
@@ -981,6 +1082,15 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         data={visibleMessages}
         keyExtractor={(item) => item.clientId || item.id}
         contentContainerStyle={{ padding: 14, paddingBottom: 24 }}
+        ListFooterComponent={
+          typingUsers.length > 0 ? (
+            <InstaTypingBubble
+              avatarUrl={typingUsers[0].photo}
+              senderName={typingUsers.map((t) => t.name).join(", ")}
+              showSenderName={type !== "DIRECT"}
+            />
+          ) : null
+        }
         onContentSizeChange={() => {
           if (forceScrollBottomRef.current || isAtBottomRef.current) {
             flatListRef.current?.scrollToEnd({ animated: false });
@@ -1440,7 +1550,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       {isInputLocked ? (
         <View style={styles.readOnlyBar}>
           <Text style={{ color: "#94A3B8", fontSize: 12 }}>
-            {isGroupRestricted
+            {isBlockedUser
+              ? "You blocked this user. Unblock from 3-dot menu to message."
+              : isGroupRestricted
               ? "Only group admins can send messages"
               : "Only selected creators can post • Tap Comments on any post to reply"}
           </Text>
@@ -1484,6 +1596,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         </View>
       )}
 
+      {/* 3-Dots Quick Chat Settings Sheet (Includes Delete Chat & Block) */}
       <HalfBottomSheet
         visible={dotsMenuOpen}
         onClose={() => setDotsMenuOpen(false)}
@@ -1546,7 +1659,46 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             Change Double-Tap Reaction Emoji
           </Text>
         </TouchableOpacity>
+
+        {type === "DIRECT" && otherUid && (
+          <TouchableOpacity
+            style={styles.sheetRow}
+            onPress={handleToggleBlockUser}
+          >
+            <Ban color="#EF4444" size={20} />
+            <Text style={[styles.sheetRowText, { color: "#EF4444" }]}>
+              {isBlockedUser ? "Unblock User" : "Block User"}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        <TouchableOpacity
+          style={styles.sheetRow}
+          onPress={() => {
+            setDotsMenuOpen(false);
+            setConfirmDeleteChat(true);
+          }}
+        >
+          <Trash2 color="#EF4444" size={20} />
+          <Text style={[styles.sheetRowText, { color: "#EF4444" }]}>
+            Delete Chat
+          </Text>
+        </TouchableOpacity>
       </HalfBottomSheet>
+
+      <ConfirmModal
+        visible={confirmDeleteChat}
+        title="Delete Chat"
+        message={`Delete conversation with "${title}" permanently?`}
+        confirmText="Delete"
+        danger
+        onConfirm={async () => {
+          setConfirmDeleteChat(false);
+          await deleteDoc(doc(db, "chats", chatId)).catch(() => {});
+          navigation.goBack();
+        }}
+        onCancel={() => setConfirmDeleteChat(false)}
+      />
 
       <HalfBottomSheet
         visible={!!emojiPickerMode}
@@ -1618,6 +1770,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         type={type}
         adminId={adminId}
         otherPhoto={otherPhoto}
+        otherUid={otherUid}
         otherUserLive={otherUserLive}
         isOnlineNow={isOnlineNow}
         statusText={statusText}
@@ -1627,6 +1780,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         sharedMedia={sharedMedia}
         sharedLinks={sharedLinks}
         sharedBooks={sharedBooks}
+        navigation={navigation}
         onOpenPfp={() =>
           otherPhoto &&
           setPfpModal({ visible: true, url: otherPhoto, name: title })
@@ -1662,9 +1816,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       <WhatsAppCameraModal
         visible={cameraOpen}
         onClose={() => setCameraOpen(false)}
-        onCaptured={(b64) => {
+        onCaptured={async (b64, uri) => {
           setCameraOpen(false);
-          setEditorBase64(b64);
+          setEditorQueue([{ id: `cam_${Date.now()}`, uri, base64: b64 }]);
         }}
         onOpenGallery={() => {
           setCameraOpen(false);
@@ -1676,14 +1830,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         visible={galleryOpen}
         onClose={() => setGalleryOpen(false)}
         onSendAssets={handleSendGalleryAssets}
-        onOpenEditorWithBase64={(b64) => setEditorBase64(b64)}
+        onOpenEditorWithItems={(items) => setEditorQueue(items)}
       />
 
       <MediaEditorModal
-        visible={!!editorBase64}
-        base64Image={editorBase64}
+        visible={editorQueue.length > 0}
+        editorItems={editorQueue}
         recipientName={title}
-        onClose={() => setEditorBase64(null)}
+        onClose={() => setEditorQueue([])}
         onSend={handleEditedMediaSend}
       />
 
@@ -1995,6 +2149,34 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#1E293B",
     borderBottomLeftRadius: 4,
+  },
+  typingRow: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  typingBubble: {
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 18,
+    borderBottomLeftRadius: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  typingSenderText: {
+    color: ACCENT_BLUE,
+    fontSize: 10.5,
+    fontWeight: "700",
+    marginBottom: 4,
+  },
+  typingDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: ACCENT_BLUE,
   },
   forwardedLabel: {
     color: "#CBD5E1",
