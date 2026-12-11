@@ -21,12 +21,13 @@ import {
   ZoomOut,
   ChevronLeft,
   ChevronRight,
+  Layers,
 } from "lucide-react-native";
 import { ConfirmModal } from "./BottomSheetModal";
 
 const buildStPageFlipHtml = (pages, startPage = 0) => `
 <!DOCTYPE html>
-<html>
+<html style="background:#000000;">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=4.0, user-scalable=no" />
@@ -34,7 +35,7 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
   html, body {
     width: 100%; height: 100%; margin: 0;
-    background: #000000; overflow: hidden; touch-action: none;
+    background: #000000 !important; overflow: hidden; touch-action: none;
     font-family: system-ui, -apple-system, sans-serif;
   }
   .wrap {
@@ -47,15 +48,19 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     transform-origin: center center;
     transition: transform 0.06s linear;
   }
-  /* Strictly fitted to the actual page dimensions so empty black bars NEVER flip */
   #book {
     background: #000000;
     overflow: hidden;
     touch-action: none;
+    opacity: 0;
+    transition: opacity 0.14s ease-in;
+  }
+  #book.ready {
+    opacity: 1;
   }
   .page {
     width: 100%; height: 100%;
-    background: #05080F; overflow: hidden;
+    background: #000000; overflow: hidden;
   }
   .page-content {
     position: relative; width: 100%; height: 100%;
@@ -65,17 +70,18 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     width: 100%; height: 100%;
     object-fit: fill;
     display: block; pointer-events: none;
+    background: #000000;
   }
   .spine-crease {
     position: absolute; top: 0; bottom: 0; left: 0; width: 14px;
-    background: linear-gradient(to right, rgba(0,0,0,0.5), rgba(255,255,255,0.03), transparent);
+    background: linear-gradient(to right, rgba(0,0,0,0.55), rgba(255,255,255,0.03), transparent);
     pointer-events: none;
   }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.min.js"
   onerror="this.onerror=null;this.src='https://unpkg.com/page-flip@2.0.7/dist/js/page-flip.browser.min.js';"></script>
 </head>
-<body>
+<body style="background:#000000;">
 <div class="wrap" id="wrap">
   <div id="zoom-layer">
     <div id="book">
@@ -149,6 +155,7 @@ const buildStPageFlipHtml = (pages, startPage = 0) => `
     });
 
     pageFlip.loadFromHTML(document.querySelectorAll('.page'));
+    bookEl.classList.add('ready');
 
     pageFlip.on('flip', (e) => {
       window.ReactNativeWebView.postMessage(
@@ -260,7 +267,6 @@ export default function PageCurlReader({
   const [confirmDel, setConfirmDel] = useState(false);
   const webRef = useRef(null);
 
-  // Resolve both remote URLs and local offline file:// URIs into WebView-safe data URLs
   useEffect(() => {
     if (!item) return;
     const rawPages =
@@ -349,6 +355,8 @@ export default function PageCurlReader({
             domStorageEnabled
             allowFileAccess
             mixedContentMode="always"
+            androidLayerType="hardware"
+            overScrollMode="never"
             onMessage={(e) => {
               try {
                 const msg = JSON.parse(e.nativeEvent.data);
@@ -360,6 +368,7 @@ export default function PageCurlReader({
                 }
               } catch {}
             }}
+            containerStyle={{ flex: 1, backgroundColor: "#000000" }}
             style={{ flex: 1, backgroundColor: "#000000" }}
           />
         )}
@@ -404,32 +413,73 @@ export default function PageCurlReader({
               )}
             </View>
 
+            {/* Improved Chapter Pills Strip */}
             {chapters.length > 1 && (
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={styles.chapterStrip}
-                contentContainerStyle={{ paddingHorizontal: 10, gap: 6 }}
+                contentContainerStyle={{ paddingHorizontal: 12, gap: 8 }}
               >
-                {chapters.map((ch) => (
-                  <TouchableOpacity
-                    key={ch.id}
-                    style={[
-                      styles.chPill,
-                      ch.id === item.id && styles.chPillActive,
-                    ]}
-                    onPress={() => onSelectChapter && onSelectChapter(ch)}
-                  >
-                    <Text
+                {chapters.map((ch, idx) => {
+                  const isActive = ch.id === item.id;
+                  const chPages = (ch.pages || [ch.pageUrl]).length;
+                  return (
+                    <TouchableOpacity
+                      key={ch.id}
+                      activeOpacity={0.85}
                       style={[
-                        styles.chPillText,
-                        ch.id === item.id && { color: "#FFFFFF" },
+                        styles.chPill,
+                        isActive && styles.chPillActive,
                       ]}
+                      onPress={() => onSelectChapter && onSelectChapter(ch)}
                     >
-                      {ch.chapter}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
+                      <View
+                        style={[
+                          styles.chIndexDot,
+                          isActive && styles.chIndexDotActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.chIndexText,
+                            isActive && { color: "#0084FF" },
+                          ]}
+                        >
+                          {idx + 1}
+                        </Text>
+                      </View>
+                      <Text
+                        style={[
+                          styles.chPillText,
+                          isActive && { color: "#FFFFFF" },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {ch.chapter}
+                      </Text>
+                      <View
+                        style={[
+                          styles.chPagesBadge,
+                          isActive && { backgroundColor: "rgba(0,0,0,0.28)" },
+                        ]}
+                      >
+                        <Layers
+                          color={isActive ? "#FFFFFF" : "#64748B"}
+                          size={10}
+                        />
+                        <Text
+                          style={[
+                            styles.chPagesText,
+                            isActive && { color: "#FFFFFF" },
+                          ]}
+                        >
+                          {chPages}p
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
               </ScrollView>
             )}
           </View>
@@ -539,12 +589,12 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    backgroundColor: "rgba(11,17,26,0.94)",
+    backgroundColor: "rgba(11,17,26,0.96)",
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
   topBar: {
-    paddingTop: 36,
+    paddingTop: 34,
     paddingBottom: 8,
     paddingHorizontal: 10,
     flexDirection: "row",
@@ -553,17 +603,59 @@ const styles = StyleSheet.create({
   iconBtn: { padding: 7 },
   title: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   sub: { color: "#0084FF", fontSize: 11, fontWeight: "600" },
-  chapterStrip: { paddingBottom: 8 },
+  chapterStrip: { paddingBottom: 10 },
   chPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 6,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 20,
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
+    maxWidth: 210,
   },
-  chPillActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-  chPillText: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
+  chPillActive: {
+    backgroundColor: "#0084FF",
+    borderColor: "#0084FF",
+  },
+  chIndexDot: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: "#0B111A",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  chIndexDotActive: {
+    backgroundColor: "#FFFFFF",
+  },
+  chIndexText: {
+    color: "#94A3B8",
+    fontSize: 10,
+    fontWeight: "800",
+  },
+  chPillText: {
+    color: "#CBD5E1",
+    fontSize: 12,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  chPagesBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "#0B111A",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  chPagesText: {
+    color: "#64748B",
+    fontSize: 10,
+    fontWeight: "700",
+  },
   bottomBar: {
     position: "absolute",
     bottom: 0,
@@ -572,7 +664,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 12,
     paddingBottom: 20,
-    backgroundColor: "rgba(11,17,26,0.94)",
+    backgroundColor: "rgba(11,17,26,0.96)",
     borderTopWidth: 1,
     borderTopColor: "#1E293B",
     flexDirection: "row",
