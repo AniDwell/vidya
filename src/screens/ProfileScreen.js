@@ -2,15 +2,19 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   View,
   Text,
+  TextInput,
   Image,
   TouchableOpacity,
   ScrollView,
   FlatList,
+  Modal,
+  ActivityIndicator,
   NativeModules,
   Share,
   StyleSheet,
 } from "react-native";
 import QRCode from "react-native-qrcode-svg";
+import * as ImagePicker from "expo-image-picker";
 import * as FileSystem from "expo-file-system";
 import * as Sharing from "expo-sharing";
 import * as Haptics from "expo-haptics";
@@ -19,6 +23,7 @@ import {
   doc,
   updateDoc,
   arrayUnion,
+  arrayRemove,
   collection,
   query,
   where,
@@ -34,11 +39,18 @@ import {
   Check,
   Share2,
   BookOpen,
+  Edit3,
+  Terminal,
+  X,
+  Camera,
 } from "lucide-react-native";
-import { auth, db } from "../config/firebase";
+import { auth, db, uploadImageToHost } from "../config/firebase";
 import { FullPfpModal, HalfBottomSheet } from "../components/BottomSheetModal";
+import { useLiveIde } from "../components/LiveCodeTerminal";
 
 export default function ProfileScreen({ currentUser, navigation, onLogout }) {
+  const { openTerminal } = useLiveIde();
+
   const [pfpVisible, setPfpVisible] = useState(false);
   const [channelSheet, setChannelSheet] = useState(false);
   const [myCommunities, setMyCommunities] = useState([]);
@@ -46,6 +58,17 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
   const [bioChannels, setBioChannels] = useState(currentUser.bioChannels || []);
   const [copiedToast, setCopiedToast] = useState(false);
   const qrRef = useRef(null);
+
+  // Edit Profile Modal State
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editName, setEditName] = useState(currentUser.username || "");
+  const [editBio, setEditBio] = useState(currentUser.bio || "");
+  const [editPhotoUri, setEditPhotoUri] = useState(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    setBioChannels(currentUser.bioChannels || []);
+  }, [currentUser.bioChannels]);
 
   useEffect(() => {
     const q = query(
@@ -94,6 +117,72 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
     return Array.from(map.values());
   }, [uploadedNotes]);
 
+  const openEditProfile = () => {
+    setEditName(currentUser.username || "");
+    setEditBio(currentUser.bio || "");
+    setEditPhotoUri(null);
+    setEditModalOpen(true);
+  };
+
+  const pickNewProfilePhoto = async () => {
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.78,
+    });
+    if (!res.canceled && res.assets?.[0]?.uri) {
+      setEditPhotoUri(res.assets[0].uri);
+    }
+  };
+
+  const handleSaveProfile = async () => {
+    if (!editName.trim() || savingProfile) return;
+    setSavingProfile(true);
+    try {
+      let nextPhotoUrl = currentUser.photoUrl;
+      if (editPhotoUri) {
+        nextPhotoUrl = await uploadImageToHost(editPhotoUri);
+      }
+
+      await updateDoc(doc(db, "users", currentUser.firebaseUid), {
+        username: editName.trim(),
+        bio: editBio.trim(),
+        photoUrl: nextPhotoUrl,
+      });
+
+      setEditModalOpen(false);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const removeChannelFromBio = async (channelObj) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
+      bioChannels: arrayRemove(channelObj),
+    }).catch(() => {});
+    setBioChannels((prev) =>
+      prev.filter(
+        (c) => !(c.name === channelObj.name && c.chatId === channelObj.chatId)
+      )
+    );
+  };
+
+  const addChannelToBio = async (comm) => {
+    const alreadyLinked = bioChannels.some((c) => c.chatId === comm.id);
+    if (alreadyLinked) {
+      setChannelSheet(false);
+      return;
+    }
+    const entry = { name: comm.name, chatId: comm.id };
+    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
+      bioChannels: arrayUnion(entry),
+    }).catch(() => {});
+    setBioChannels((prev) => [...prev, entry]);
+    setChannelSheet(false);
+  };
+
   const copyEduId = async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
@@ -113,30 +202,21 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
     qrRef.current.toDataURL(async (base64Data) => {
       try {
         const fileUri =
-          FileSystem.cacheDirectory + `EduChat_QR_${currentUser.customUid}.png`;
+          FileSystem.cacheDirectory + `Redo_QR_${currentUser.customUid}.png`;
         await FileSystem.writeAsStringAsync(fileUri, base64Data, {
           encoding: FileSystem.EncodingType.Base64,
         });
         if (await Sharing.isAvailableAsync()) {
           await Sharing.shareAsync(fileUri, {
-            dialogTitle: `Share EduChat QR (${currentUser.customUid})`,
+            dialogTitle: `Share Redo QR (${currentUser.customUid})`,
           });
         }
       } catch {
         await Share.share({
-          message: `Add me on EduChat! My Edu ID: ${currentUser.customUid}`,
+          message: `Add me on Redo! My Edu ID: ${currentUser.customUid}`,
         });
       }
     });
-  };
-
-  const addChannelToBio = async (comm) => {
-    const entry = { name: comm.name, chatId: comm.id };
-    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
-      bioChannels: arrayUnion(entry),
-    });
-    setBioChannels((prev) => [...prev, entry]);
-    setChannelSheet(false);
   };
 
   const handleLogout = async () => {
@@ -170,14 +250,34 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
 
         <Text style={styles.bio}>{currentUser.bio}</Text>
 
+        {/* Edit Profile Button for Every User */}
+        <TouchableOpacity
+          style={styles.editProfilePillBtn}
+          onPress={openEditProfile}
+        >
+          <Edit3 color="#FFFFFF" size={15} />
+          <Text style={styles.editProfilePillText}>Edit Profile</Text>
+        </TouchableOpacity>
+
+        {/* Admin Panel & Code Terminal Buttons — ONLY Visible to Head Admin */}
         {isHeadAdmin && (
-          <TouchableOpacity
-            style={styles.adminPanelBtn}
-            onPress={() => navigation.navigate("AdminPanel")}
-          >
-            <ShieldAlert color="#0084FF" size={18} />
-            <Text style={styles.adminPanelBtnText}>Open Admin Panel</Text>
-          </TouchableOpacity>
+          <View style={styles.adminButtonsRow}>
+            <TouchableOpacity
+              style={styles.adminPanelBtn}
+              onPress={() => navigation.navigate("AdminPanel")}
+            >
+              <ShieldAlert color="#0084FF" size={17} />
+              <Text style={styles.adminPanelBtnText}>Admin Panel</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.adminPanelBtn}
+              onPress={openTerminal}
+            >
+              <Terminal color="#0084FF" size={17} />
+              <Text style={styles.adminPanelBtnText}>Terminal</Text>
+            </TouchableOpacity>
+          </View>
         )}
       </View>
 
@@ -217,7 +317,7 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
           </TouchableOpacity>
         </View>
 
-        {/* Channels in Bio */}
+        {/* Channels in Bio (Can Delete & Re-link Anytime) */}
         <View style={styles.bioChannelsBox}>
           <View style={styles.bioHeaderRow}>
             <Text style={styles.sectionLabel}>CHANNELS IN BIO</Text>
@@ -229,20 +329,26 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
               <Text
                 style={{ color: "#0084FF", fontSize: 12, fontWeight: "700" }}
               >
-                Add Channel
+                Link Community
               </Text>
             </TouchableOpacity>
           </View>
           {bioChannels.length === 0 ? (
             <Text style={{ color: "#64748B", fontSize: 12 }}>
-              No channels linked in bio yet.
+              No communities linked in bio yet.
             </Text>
           ) : (
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               {bioChannels.map((ch, idx) => (
-                <View key={idx} style={styles.channelTag}>
+                <View key={`${ch.name}_${idx}`} style={styles.channelTag}>
                   <Globe color="#0084FF" size={12} />
                   <Text style={styles.channelTagText}>{ch.name}</Text>
+                  <TouchableOpacity
+                    onPress={() => removeChannelFromBio(ch)}
+                    style={{ marginLeft: 4, padding: 2 }}
+                  >
+                    <X color="#EF4444" size={13} />
+                  </TouchableOpacity>
                 </View>
               ))}
             </View>
@@ -289,27 +395,168 @@ export default function ProfileScreen({ currentUser, navigation, onLogout }) {
         </TouchableOpacity>
       </View>
 
+      {/* Edit Profile Modal (PFP, Username, Bio, Community Links) */}
+      <Modal
+        visible={editModalOpen}
+        animationType="slide"
+        onRequestClose={() => setEditModalOpen(false)}
+      >
+        <View style={styles.editModalContainer}>
+          <View style={styles.editTopBar}>
+            <TouchableOpacity
+              onPress={() => setEditModalOpen(false)}
+              style={{ padding: 6 }}
+            >
+              <X color="#FFFFFF" size={22} />
+            </TouchableOpacity>
+            <Text style={styles.editModalTitle}>Edit Profile</Text>
+            <TouchableOpacity
+              onPress={handleSaveProfile}
+              disabled={savingProfile}
+              style={styles.saveHeaderBtn}
+            >
+              {savingProfile ? (
+                <ActivityIndicator color="#FFFFFF" size="small" />
+              ) : (
+                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 13 }}>
+                  Save
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 20 }}>
+            <TouchableOpacity
+              onPress={pickNewProfilePhoto}
+              style={styles.editAvatarWrap}
+            >
+              <Image
+                source={{ uri: editPhotoUri || currentUser.photoUrl }}
+                style={styles.editAvatarImg}
+              />
+              <View style={styles.cameraBadge}>
+                <Camera color="#FFFFFF" size={15} />
+              </View>
+            </TouchableOpacity>
+
+            <Text style={styles.inputLabel}>USERNAME</Text>
+            <TextInput
+              style={styles.editInput}
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Your Name"
+              placeholderTextColor="#64748B"
+            />
+
+            <Text style={styles.inputLabel}>BIO</Text>
+            <TextInput
+              style={[
+                styles.editInput,
+                { height: 90, textAlignVertical: "top" },
+              ]}
+              value={editBio}
+              onChangeText={setEditBio}
+              placeholder="Write something about yourself..."
+              placeholderTextColor="#64748B"
+              multiline
+            />
+
+            <View style={styles.bioHeaderRow}>
+              <Text style={styles.inputLabel}>LINKED COMMUNITIES IN BIO</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setEditModalOpen(false);
+                  setChannelSheet(true);
+                }}
+              >
+                <Text
+                  style={{ color: "#0084FF", fontSize: 12, fontWeight: "700" }}
+                >
+                  + Add / Re-link
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {bioChannels.length === 0 ? (
+              <Text style={{ color: "#64748B", fontSize: 12 }}>
+                No communities linked.
+              </Text>
+            ) : (
+              bioChannels.map((ch, idx) => (
+                <View key={`${ch.name}_${idx}`} style={styles.editChannelRow}>
+                  <Globe color="#0084FF" size={16} />
+                  <Text
+                    style={{
+                      color: "#FFFFFF",
+                      fontSize: 14,
+                      fontWeight: "600",
+                      flex: 1,
+                    }}
+                  >
+                    {ch.name}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => removeChannelFromBio(ch)}
+                    style={{ padding: 6 }}
+                  >
+                    <Text
+                      style={{
+                        color: "#EF4444",
+                        fontSize: 12,
+                        fontWeight: "700",
+                      }}
+                    >
+                      Remove
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Link / Re-Link Community to Bio Sheet */}
       <HalfBottomSheet
         visible={channelSheet}
         onClose={() => setChannelSheet(false)}
-        title="Add Community to Bio"
+        title="Link Community to Bio"
       >
         <FlatList
           data={myCommunities}
           keyExtractor={(c) => c.id}
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              style={styles.commRow}
-              onPress={() => addChannelToBio(item)}
-            >
-              <Text
-                style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "600" }}
+          ListEmptyComponent={
+            <Text style={{ color: "#64748B", fontSize: 13, marginTop: 12 }}>
+              Join or create a community first to link it in your bio.
+            </Text>
+          }
+          renderItem={({ item }) => {
+            const isLinked = bioChannels.some((c) => c.chatId === item.id);
+            return (
+              <TouchableOpacity
+                style={styles.commRow}
+                onPress={() =>
+                  isLinked
+                    ? removeChannelFromBio({ name: item.name, chatId: item.id })
+                    : addChannelToBio(item)
+                }
               >
-                {item.name}
-              </Text>
-              <Text style={{ color: "#0084FF", fontWeight: "700" }}>Add</Text>
-            </TouchableOpacity>
-          )}
+                <Text
+                  style={{ color: "#FFFFFF", fontSize: 15, fontWeight: "600" }}
+                >
+                  {item.name}
+                </Text>
+                <Text
+                  style={{
+                    color: isLinked ? "#EF4444" : "#0084FF",
+                    fontWeight: "700",
+                  }}
+                >
+                  {isLinked ? "Remove" : "Link"}
+                </Text>
+              </TouchableOpacity>
+            );
+          }}
         />
       </HalfBottomSheet>
 
@@ -328,17 +575,17 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 44 },
   curvedHero: {
     backgroundColor: "#0084FF",
-    paddingTop: 54,
-    paddingBottom: 26,
+    paddingTop: 50,
+    paddingBottom: 24,
     paddingHorizontal: 20,
     borderBottomLeftRadius: 32,
     borderBottomRightRadius: 32,
     alignItems: "center",
   },
   avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 94,
+    height: 94,
+    borderRadius: 47,
     borderWidth: 2.5,
     borderColor: "#FFFFFF",
     marginBottom: 10,
@@ -359,22 +606,41 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
   },
   bio: {
-    color: "rgba(255,255,255,0.9)",
+    color: "rgba(255,255,255,0.92)",
     fontSize: 13,
     textAlign: "center",
     marginTop: 6,
   },
+  editProfilePillBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(0,0,0,0.28)",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 18,
+    marginTop: 12,
+  },
+  editProfilePillText: {
+    color: "#FFFFFF",
+    fontSize: 12.5,
+    fontWeight: "700",
+  },
+  adminButtonsRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 12,
+  },
   adminPanelBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 7,
     backgroundColor: "#FFFFFF",
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 20,
-    marginTop: 14,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    borderRadius: 18,
   },
-  adminPanelBtnText: { color: "#0084FF", fontSize: 13, fontWeight: "800" },
+  adminPanelBtnText: { color: "#0084FF", fontSize: 12.5, fontWeight: "800" },
   bodyWrap: { paddingHorizontal: 18, paddingTop: 18 },
   qrCard: {
     width: "100%",
@@ -503,5 +769,78 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
+  },
+  editModalContainer: { flex: 1, backgroundColor: "#000000" },
+  editTopBar: {
+    paddingTop: 42,
+    paddingBottom: 12,
+    paddingHorizontal: 14,
+    backgroundColor: "#0B111A",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+  },
+  editModalTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800" },
+  saveHeaderBtn: {
+    backgroundColor: "#0084FF",
+    paddingHorizontal: 16,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  editAvatarWrap: {
+    alignSelf: "center",
+    marginBottom: 20,
+    position: "relative",
+  },
+  editAvatarImg: {
+    width: 104,
+    height: 104,
+    borderRadius: 52,
+    borderWidth: 2,
+    borderColor: "#0084FF",
+  },
+  cameraBadge: {
+    position: "absolute",
+    right: 0,
+    bottom: 0,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: "#0084FF",
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 2,
+    borderColor: "#000000",
+  },
+  inputLabel: {
+    color: "#94A3B8",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1,
+    marginBottom: 6,
+  },
+  editInput: {
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 12,
+    padding: 13,
+    color: "#FFFFFF",
+    fontSize: 14,
+    marginBottom: 16,
+  },
+  editChannelRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    backgroundColor: "#0B111A",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
   },
 });
