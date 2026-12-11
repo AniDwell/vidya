@@ -31,12 +31,14 @@ import {
   Share2,
   Check,
   WifiOff,
+  Layers,
 } from "lucide-react-native";
 import {
   collection,
   addDoc,
   deleteDoc,
   doc,
+  getDocs,
   updateDoc,
   deleteField,
   arrayUnion,
@@ -48,9 +50,11 @@ import {
   setDoc,
 } from "firebase/firestore";
 import { db, uploadImageToHost } from "../config/firebase";
+import { sendRemotePushNotification } from "../utils/pushNotifications";
 import {
   InstagramShareSheet,
   ConfirmModal,
+  HalfBottomSheet,
 } from "../components/BottomSheetModal";
 import PdfScraperModal from "../components/PdfScraperModal";
 import PageCurlReader from "../components/PageCurlReader";
@@ -65,17 +69,23 @@ const DEFAULT_CATEGORY_MAP = {
   Computer: ["Coding", "Web Dev", "AI & Robotics"],
 };
 
+const makeBookKey = (title = "", subject = "") =>
+  `${title.trim().toLowerCase()}__${subject.trim().toLowerCase()}`;
+
 export default function SyllabusScreen({ currentUser, route }) {
   const [notes, setNotes] = useState([]);
   const [offlineBooks, setOfflineBooks] = useState({});
   const [bookmarks, setBookmarks] = useState(currentUser.bookmarks || []);
+  const [bookmarkedBooks, setBookmarkedBooks] = useState(
+    currentUser.bookmarkedBooks || []
+  );
   const [readingProgress, setReadingProgress] = useState(
     currentUser.readingProgress || {}
   );
   const [categoryMap, setCategoryMap] = useState(DEFAULT_CATEGORY_MAP);
 
   const [mainTab, setMainTab] = useState("Explore");
-  const [filterCardOpen, setFilterCardOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedCatFilter, setSelectedCatFilter] = useState("All");
   const [selectedSubFilter, setSelectedSubFilter] = useState("All");
   const [search, setSearch] = useState("");
@@ -97,11 +107,9 @@ export default function SyllabusScreen({ currentUser, route }) {
   const [sharePayload, setSharePayload] = useState(null);
   const [myChats, setMyChats] = useState([]);
 
-  // Upload Modal
   const [modalOpen, setModalOpen] = useState(false);
   const [pdfExtractorOpen, setPdfExtractorOpen] = useState(false);
   const [title, setTitle] = useState("");
-  const [bookDescription, setBookDescription] = useState("");
   const [uploadCategory, setUploadCategory] = useState("Science");
   const [newCategoryInput, setNewCategoryInput] = useState("");
   const [uploadSubject, setUploadSubject] = useState("Physics");
@@ -151,8 +159,10 @@ export default function SyllabusScreen({ currentUser, route }) {
   useEffect(() => {
     return onSnapshot(doc(db, "users", currentUser.firebaseUid), (snap) => {
       if (snap.exists()) {
-        setBookmarks(snap.data().bookmarks || []);
-        setReadingProgress(snap.data().readingProgress || {});
+        const d = snap.data();
+        setBookmarks(d.bookmarks || []);
+        setBookmarkedBooks(d.bookmarkedBooks || []);
+        setReadingProgress(d.readingProgress || {});
       }
     });
   }, [currentUser.firebaseUid]);
@@ -186,17 +196,14 @@ export default function SyllabusScreen({ currentUser, route }) {
   const groupedBooks = useMemo(() => {
     const map = new Map();
     notes.forEach((item) => {
-      const normTitle = (item.title || "Untitled").trim().toLowerCase();
-      const normSub = (item.subject || "General").trim().toLowerCase();
-      const key = `${normTitle}__${normSub}`;
+      const key = makeBookKey(item.title || "Untitled", item.subject || "General");
 
       if (!map.has(key)) {
         map.set(key, {
           bookKey: key,
           title: item.title,
-          description: item.description || "",
           subject: item.subject,
-          category: item.category || "General",
+          category: item.category,
           coverUrl: item.coverUrl || item.pageUrl,
           authorId: item.authorId,
           authorName: item.authorName,
@@ -206,9 +213,6 @@ export default function SyllabusScreen({ currentUser, route }) {
       const group = map.get(key);
       group.chapters.push(item);
       if (item.coverUrl) group.coverUrl = item.coverUrl;
-      if (item.description && !group.description) {
-        group.description = item.description;
-      }
     });
 
     const list = Array.from(map.values());
@@ -239,10 +243,33 @@ export default function SyllabusScreen({ currentUser, route }) {
     );
   }, [selectedBook, groupedBooks, offlineBooks]);
 
+  const isBookSaved = (book) => {
+    if (!book) return false;
+    return (
+      bookmarkedBooks.includes(book.bookKey) ||
+      book.chapters.some((c) => bookmarks.includes(c.id))
+    );
+  };
+
+  // Toggle Bookmark for the WHOLE BOOK
+  const toggleWholeBookBookmark = async (book) => {
+    if (!book) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const alreadySaved = isBookSaved(book);
+    const chapterIds = book.chapters.map((c) => c.id);
+
+    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
+      bookmarkedBooks: alreadySaved
+        ? arrayRemove(book.bookKey)
+        : arrayUnion(book.bookKey),
+      bookmarks: alreadySaved
+        ? arrayRemove(...chapterIds)
+        : arrayUnion(...chapterIds),
+    }).catch(() => {});
+  };
+
   const savePageProgress = async (ch, pageIdx, totalPages) => {
-    const normTitle = (ch.title || "Untitled").trim().toLowerCase();
-    const normSub = (ch.subject || "General").trim().toLowerCase();
-    const bKey = `${normTitle}__${normSub}`;
+    const bKey = makeBookKey(ch.title || "Untitled", ch.subject || "General");
     const pct = Math.round(((pageIdx + 1) / Math.max(1, totalPages)) * 100);
 
     await updateDoc(doc(db, "users", currentUser.firebaseUid), {
@@ -362,13 +389,6 @@ export default function SyllabusScreen({ currentUser, route }) {
     setRecentSelectMode(false);
   };
 
-  const toggleBookmark = async (id) => {
-    const exists = bookmarks.includes(id);
-    await updateDoc(doc(db, "users", currentUser.firebaseUid), {
-      bookmarks: exists ? arrayRemove(id) : arrayUnion(id),
-    });
-  };
-
   const deleteChapterItem = async (item) => {
     await deleteDoc(doc(db, "public_syllabus", item.id));
     if (readingChapter?.id === item.id) setReadingChapter(null);
@@ -415,6 +435,33 @@ export default function SyllabusScreen({ currentUser, route }) {
     if (!res.canceled) setter(res.assets[0].uri);
   };
 
+  // Notify all users who bookmarked this whole book when a new chapter is uploaded
+  const notifyBookmarkedUsers = async (bookKey, bookTitle, chapterName) => {
+    try {
+      const q = query(
+        collection(db, "users"),
+        where("bookmarkedBooks", "array-contains", bookKey)
+      );
+      const snap = await getDocs(q);
+      const tokens = [];
+      snap.docs.forEach((d) => {
+        if (d.id !== currentUser.firebaseUid) {
+          const t = d.data()?.expoPushToken;
+          if (t) tokens.push(t);
+        }
+      });
+
+      if (tokens.length > 0) {
+        await sendRemotePushNotification({
+          tokens,
+          title: `New Chapter in ${bookTitle}`,
+          body: `${chapterName} has been added to your bookmarked book!`,
+          data: { bookKey },
+        });
+      }
+    } catch {}
+  };
+
   const handlePublish = async () => {
     if (!canUploadBooks) return;
     if (!title.trim() || !uploadSubject.trim() || !chapter.trim()) return;
@@ -428,13 +475,17 @@ export default function SyllabusScreen({ currentUser, route }) {
         pages.push(singleUrl);
       }
       const coverUrl = coverUri ? await uploadImageToHost(coverUri) : pages[0];
+      const cleanTitle = title.trim();
+      const cleanSub = uploadSubject.trim();
+      const cleanChapter = chapter.trim();
+      const bKey = makeBookKey(cleanTitle, cleanSub);
 
       await addDoc(collection(db, "public_syllabus"), {
-        title: title.trim(),
-        description: bookDescription.trim(),
+        title: cleanTitle,
+        bookKey: bKey,
         category: uploadCategory,
-        subject: uploadSubject.trim(),
-        chapter: chapter.trim(),
+        subject: cleanSub,
+        chapter: cleanChapter,
         workType,
         coverUrl,
         pages,
@@ -444,9 +495,10 @@ export default function SyllabusScreen({ currentUser, route }) {
         createdAt: Date.now(),
       });
 
+      await notifyBookmarkedUsers(bKey, cleanTitle, cleanChapter);
+
       setModalOpen(false);
       setTitle("");
-      setBookDescription("");
       setChapter("");
       setCoverUri(null);
       setSinglePageUri(null);
@@ -457,7 +509,7 @@ export default function SyllabusScreen({ currentUser, route }) {
   };
 
   const saveAndShareExternal = async (imageUrl) => {
-    const fileUri = FileSystem.documentDirectory + `educhat_${Date.now()}.jpg`;
+    const fileUri = FileSystem.documentDirectory + `redo_${Date.now()}.jpg`;
     const { uri } = await FileSystem.downloadAsync(imageUrl, fileUri);
     const { status } = await MediaLibrary.requestPermissionsAsync();
     if (status === "granted") await MediaLibrary.createAssetAsync(uri);
@@ -505,16 +557,15 @@ export default function SyllabusScreen({ currentUser, route }) {
   const subjectsForUploadCategory = categoryMap[uploadCategory] || [];
 
   const filteredBooks = groupedBooks.filter((book) => {
-    const isBookmarked = book.chapters.some((c) => bookmarks.includes(c.id));
-    if (mainTab === "Saved" && !isBookmarked) return false;
+    if (mainTab === "Saved" && !isBookSaved(book)) return false;
     if (selectedCatFilter !== "All" && book.category !== selectedCatFilter)
       return false;
     if (selectedSubFilter !== "All" && book.subject !== selectedSubFilter)
       return false;
 
-    const hay = `${book.title} ${book.category} ${book.subject} ${
-      book.description || ""
-    } ${book.chapters.map((c) => c.chapter).join(" ")}`.toLowerCase();
+    const hay = `${book.title} ${book.subject} ${book.chapters
+      .map((c) => c.chapter)
+      .join(" ")}`.toLowerCase();
     return hay.includes(search.toLowerCase());
   });
 
@@ -533,11 +584,10 @@ export default function SyllabusScreen({ currentUser, route }) {
 
   return (
     <Animated.View style={[styles.container, { opacity: fadeAnim }]}>
-      {/* Curved Electric Blue Hero Card */}
       <View style={styles.blueHeroHeader}>
         <View style={styles.heroTopRow}>
           <TouchableOpacity
-            onPress={() => setFilterCardOpen(true)}
+            onPress={() => setDrawerOpen(true)}
             style={styles.heroIconBtn}
           >
             <Menu color="#FFFFFF" size={22} />
@@ -558,7 +608,7 @@ export default function SyllabusScreen({ currentUser, route }) {
         <View style={styles.heroSearchBar}>
           <TextInput
             style={styles.heroSearchInput}
-            placeholder="Search books, categories, chapters..."
+            placeholder="Search books, chapters, subjects..."
             placeholderTextColor="rgba(255,255,255,0.75)"
             value={search}
             onChangeText={setSearch}
@@ -573,7 +623,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         </View>
       </View>
 
-      {/* Main Pill Tabs: Explore | Recent | Offline | Saved */}
       <View style={styles.mainTabsRow}>
         {[
           { key: "Explore", label: "Explore" },
@@ -605,7 +654,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         ))}
       </View>
 
-      {/* Active Category / Subject Filter Strip */}
       {selectedCatFilter !== "All" && (
         <View style={styles.activeFilterStrip}>
           <ScrollView
@@ -649,7 +697,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         </View>
       )}
 
-      {/* RECENT BOOKS TAB */}
       {mainTab === "Recent" && (
         <ScrollView
           contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 40 }}
@@ -693,7 +740,7 @@ export default function SyllabusScreen({ currentUser, route }) {
 
           {recentBooksList.length === 0 ? (
             <Text style={{ color: "#64748B", fontSize: 13 }}>
-              Open any book to automatically track your exact page here.
+              Open any book to automatically track your page here.
             </Text>
           ) : (
             recentBooksList.map((book) => {
@@ -747,8 +794,7 @@ export default function SyllabusScreen({ currentUser, route }) {
                       {book.title}
                     </Text>
                     <Text style={styles.recentAuthor} numberOfLines={1}>
-                      {book.category} • {book.subject} •{" "}
-                      {prog.chapterName || "Chapter 1"}
+                      {book.subject} • {prog.chapterName || "Chapter 1"}
                     </Text>
                     <Text style={styles.pageTrackLabel}>
                       On Page {pageNum} of {totalP} • Tap to continue
@@ -770,7 +816,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         </ScrollView>
       )}
 
-      {/* OFFLINE BOOKS TAB */}
       {mainTab === "Offline" && (
         <ScrollView
           contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 40 }}
@@ -814,7 +859,7 @@ export default function SyllabusScreen({ currentUser, route }) {
                     {book.title}
                   </Text>
                   <Text style={styles.recentAuthor}>
-                    {book.category} • {book.subject} • {book.chapters.length} Chapters
+                    {book.subject} • {book.chapters.length} Chapters
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -829,7 +874,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         </ScrollView>
       )}
 
-      {/* EXPLORE & SAVED TABS */}
       {(mainTab === "Explore" || mainTab === "Saved") && (
         <ScrollView
           contentContainerStyle={{ paddingHorizontal: 18, paddingBottom: 40 }}
@@ -863,7 +907,7 @@ export default function SyllabusScreen({ currentUser, route }) {
 
           <View style={styles.popularHeader}>
             <Text style={styles.sectionHeading}>
-              {mainTab === "Saved" ? "Saved Books" : "Popular Now"}
+              {mainTab === "Saved" ? "Bookmarked Books" : "Popular Now"}
             </Text>
             <TouchableOpacity
               onPress={() => {
@@ -882,10 +926,7 @@ export default function SyllabusScreen({ currentUser, route }) {
           ) : (
             <View style={styles.gridWrap}>
               {filteredBooks.map((book) => {
-                const primaryChapter = book.chapters[0];
-                const isSaved = book.chapters.some((c) =>
-                  bookmarks.includes(c.id)
-                );
+                const isSaved = isBookSaved(book);
                 const isOffline = !!offlineBooks[book.bookKey];
                 return (
                   <TouchableOpacity
@@ -898,11 +939,10 @@ export default function SyllabusScreen({ currentUser, route }) {
                         source={{ uri: book.coverUrl }}
                         style={styles.posterImage}
                       />
+                      {/* Bookmark Entire Book Button */}
                       <TouchableOpacity
                         style={styles.bookmarkFab}
-                        onPress={() =>
-                          primaryChapter && toggleBookmark(primaryChapter.id)
-                        }
+                        onPress={() => toggleWholeBookBookmark(book)}
                       >
                         <Bookmark
                           color="#FFFFFF"
@@ -913,7 +953,7 @@ export default function SyllabusScreen({ currentUser, route }) {
                       <View style={styles.chCountPill}>
                         <Text style={styles.chCountText}>
                           {isOffline ? "OFFLINE • " : ""}
-                          {book.category} • {book.chapters.length} Ch
+                          {book.chapters.length} Ch
                         </Text>
                       </View>
                     </View>
@@ -921,7 +961,7 @@ export default function SyllabusScreen({ currentUser, route }) {
                       {book.title}
                     </Text>
                     <Text style={styles.gridBookSub} numberOfLines={1}>
-                      {book.subject} • {book.authorName || "EduChat"}
+                      {book.subject} • {book.authorName || "Redo"}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -931,265 +971,234 @@ export default function SyllabusScreen({ currentUser, route }) {
         </ScrollView>
       )}
 
-      {/* FILTER MENU WITH CURVED ELECTRIC BLUE CARD HEADER */}
-      <Modal
-        visible={filterCardOpen}
-        animationType="slide"
-        onRequestClose={() => setFilterCardOpen(false)}
+      <HalfBottomSheet
+        visible={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        title="Browse Categories & Subjects"
       >
-        <View style={styles.fullBlackModal}>
-          <View style={styles.blueCardHeader}>
-            <View style={styles.blueCardTopRow}>
-              <TouchableOpacity
-                onPress={() => setFilterCardOpen(false)}
-                style={{ padding: 6 }}
-              >
-                <X color="#FFFFFF" size={22} />
-              </TouchableOpacity>
-              <Text style={styles.blueCardTitle}>Filter Categories & Subjects</Text>
+        <ScrollView>
+          <TouchableOpacity
+            style={styles.drawerCatRow}
+            onPress={() => {
+              setSelectedCatFilter("All");
+              setSelectedSubFilter("All");
+              setDrawerOpen(false);
+            }}
+          >
+            <Text style={{ color: "#0084FF", fontWeight: "700", fontSize: 15 }}>
+              All Categories & Books
+            </Text>
+          </TouchableOpacity>
+
+          {categoryNames.map((cat) => (
+            <View key={cat} style={styles.drawerCatBlock}>
               <TouchableOpacity
                 onPress={() => {
-                  setSelectedCatFilter("All");
+                  setSelectedCatFilter(cat);
                   setSelectedSubFilter("All");
-                  setFilterCardOpen(false);
+                  setDrawerOpen(false);
                 }}
               >
-                <Text style={styles.resetLink}>Reset</Text>
+                <Text style={styles.drawerCatTitle}>{cat}</Text>
               </TouchableOpacity>
-            </View>
-            <Text style={styles.blueCardSubtitle}>
-              Choose a category or subject to filter the syllabus library
-            </Text>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 18, paddingBottom: 40 }}>
-            <TouchableOpacity
-              style={[
-                styles.filterAllCard,
-                selectedCatFilter === "All" && { borderColor: "#0084FF" },
-              ]}
-              onPress={() => {
-                setSelectedCatFilter("All");
-                setSelectedSubFilter("All");
-                setFilterCardOpen(false);
-              }}
-            >
-              <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 15 }}>
-                All Categories & Books ({groupedBooks.length})
-              </Text>
-            </TouchableOpacity>
-
-            {categoryNames.map((cat) => (
-              <View key={cat} style={styles.filterCategoryCard}>
-                <TouchableOpacity
-                  onPress={() => {
-                    setSelectedCatFilter(cat);
-                    setSelectedSubFilter("All");
-                    setFilterCardOpen(false);
-                  }}
-                >
-                  <Text style={styles.drawerCatTitle}>{cat}</Text>
-                </TouchableOpacity>
-                <View
-                  style={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    gap: 8,
-                    marginTop: 10,
-                  }}
-                >
-                  {(categoryMap[cat] || []).map((sub) => (
-                    <TouchableOpacity
-                      key={sub}
-                      style={[
-                        styles.drawerSubChip,
-                        selectedCatFilter === cat &&
-                          selectedSubFilter === sub && {
-                            backgroundColor: "#0084FF",
-                            borderColor: "#0084FF",
-                          },
-                      ]}
-                      onPress={() => {
-                        setSelectedCatFilter(cat);
-                        setSelectedSubFilter(sub);
-                        setFilterCardOpen(false);
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: "#FFFFFF",
-                          fontSize: 12,
-                          fontWeight: "600",
-                        }}
-                      >
-                        {sub}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: 6,
+                  marginTop: 8,
+                }}
+              >
+                {(categoryMap[cat] || []).map((sub) => (
+                  <TouchableOpacity
+                    key={sub}
+                    style={styles.drawerSubChip}
+                    onPress={() => {
+                      setSelectedCatFilter(cat);
+                      setSelectedSubFilter(sub);
+                      setDrawerOpen(false);
+                    }}
+                  >
+                    <Text style={{ color: "#CBD5E1", fontSize: 12 }}>
+                      {sub}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
               </View>
-            ))}
-          </ScrollView>
-        </View>
-      </Modal>
+            </View>
+          ))}
+        </ScrollView>
+      </HalfBottomSheet>
 
-      {/* BOOKS PAGE (BOOK DETAILS MODAL) WITH CURVED ELECTRIC BLUE CARD + CATEGORY + DESCRIPTION */}
+      {/* Book Details Modal */}
       <Modal
         visible={!!activeBook}
         animationType="slide"
         onRequestClose={() => setSelectedBook(null)}
       >
         {activeBook && (
-          <View style={styles.fullBlackModal}>
-            <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-              {/* Curved Electric Blue Card matching Syllabus Filter & Home */}
-              <View style={styles.bookBlueHeroCard}>
-                <View style={styles.blueCardTopRow}>
+          <View style={styles.bookDetailContainer}>
+            <View style={styles.bookDetailHeader}>
+              <TouchableOpacity
+                onPress={() => setSelectedBook(null)}
+                style={{ padding: 6 }}
+              >
+                <X color="#FFFFFF" size={22} />
+              </TouchableOpacity>
+              <Text style={styles.bookDetailHeaderTitle} numberOfLines={1}>
+                {activeBook.title}
+              </Text>
+
+              {/* Whole-Book Bookmark Button in Header */}
+              <TouchableOpacity
+                onPress={() => toggleWholeBookBookmark(activeBook)}
+                style={{ padding: 6 }}
+              >
+                <Bookmark
+                  color={isBookSaved(activeBook) ? "#0084FF" : "#FFFFFF"}
+                  fill={isBookSaved(activeBook) ? "#0084FF" : "none"}
+                  size={20}
+                />
+              </TouchableOpacity>
+
+              {(isHeadAdmin ||
+                activeBook.authorId === currentUser.firebaseUid) &&
+                !activeBook.isOffline && (
                   <TouchableOpacity
-                    onPress={() => setSelectedBook(null)}
+                    onPress={() => setBookToDelete(activeBook)}
                     style={{ padding: 6 }}
                   >
-                    <X color="#FFFFFF" size={22} />
+                    <Trash2 color="#EF4444" size={20} />
                   </TouchableOpacity>
-                  <Text style={styles.blueCardTitle} numberOfLines={1}>
-                    Book Overview
+                )}
+            </View>
+
+            <ScrollView contentContainerStyle={{ padding: 16 }}>
+              <View style={styles.bookHero}>
+                <Image
+                  source={{ uri: activeBook.coverUrl }}
+                  style={styles.heroPoster}
+                />
+                <View style={{ flex: 1, justifyContent: "center" }}>
+                  <Text style={styles.heroCat}>
+                    {activeBook.category} • {activeBook.subject}
                   </Text>
-                  {(isHeadAdmin ||
-                    activeBook.authorId === currentUser.firebaseUid) &&
-                  !activeBook.isOffline ? (
-                    <TouchableOpacity
-                      onPress={() => setBookToDelete(activeBook)}
-                      style={{ padding: 6 }}
+                  <Text style={styles.heroTitle}>{activeBook.title}</Text>
+                  <Text style={styles.heroMeta}>
+                    {activeBook.chapters.length}{" "}
+                    {activeBook.chapters.length === 1 ? "Chapter" : "Chapters"}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.readFirstBtn}
+                    onPress={() => continueReadingBook(activeBook)}
+                  >
+                    <BookOpen color="#FFFFFF" size={16} />
+                    <Text
+                      style={{
+                        color: "#FFFFFF",
+                        fontWeight: "700",
+                        fontSize: 13,
+                      }}
                     >
-                      <Trash2 color="#FFFFFF" size={20} />
-                    </TouchableOpacity>
-                  ) : (
-                    <View style={{ width: 30 }} />
-                  )}
-                </View>
-
-                <View style={styles.bookHeroRow}>
-                  <Image
-                    source={{ uri: activeBook.coverUrl }}
-                    style={styles.heroPoster}
-                  />
-                  <View style={{ flex: 1, justifyContent: "center" }}>
-                    <View style={styles.categoryTagOnBlue}>
-                      <Text style={styles.categoryTagText}>
-                        {activeBook.category} • {activeBook.subject}
-                      </Text>
-                    </View>
-                    <Text style={styles.heroTitle}>{activeBook.title}</Text>
-                    <Text style={styles.heroMeta}>
-                      {activeBook.chapters.length}{" "}
-                      {activeBook.chapters.length === 1
-                        ? "Chapter"
-                        : "Chapters"}{" "}
-                      • By {activeBook.authorName || "EduChat"}
+                      {readingProgress[activeBook.bookKey]
+                        ? "Continue Reading"
+                        : "Start Reading"}
                     </Text>
-                    <TouchableOpacity
-                      style={styles.readFirstBtn}
-                      onPress={() => continueReadingBook(activeBook)}
-                    >
-                      <BookOpen color="#0084FF" size={16} />
-                      <Text
-                        style={{
-                          color: "#0084FF",
-                          fontWeight: "800",
-                          fontSize: 13,
-                        }}
-                      >
-                        {readingProgress[activeBook.bookKey]
-                          ? "Continue Reading"
-                          : "Start Reading"}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                  </TouchableOpacity>
                 </View>
-
-                {activeBook.description ? (
-                  <View style={styles.bookDescBoxOnBlue}>
-                    <Text style={styles.bookDescText}>
-                      {activeBook.description}
-                    </Text>
-                  </View>
-                ) : null}
               </View>
 
-              <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
-                <View style={styles.wholeBookActionsRow}>
-                  {!activeBook.isOffline && (
-                    <TouchableOpacity
-                      style={styles.wholeBookBtn}
-                      onPress={() => downloadWholeBookOffline(activeBook)}
-                      disabled={!!downloadingBookKey}
-                    >
-                      {downloadingBookKey === activeBook.bookKey ? (
-                        <ActivityIndicator color="#0084FF" size="small" />
-                      ) : (
-                        <Download color="#0084FF" size={17} />
-                      )}
-                      <Text style={styles.wholeBookBtnText}>
-                        {downloadingBookKey === activeBook.bookKey
-                          ? downloadProgressText
-                          : offlineBooks[activeBook.bookKey]
-                          ? "Saved Offline ✓"
-                          : "Download Book Offline"}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-
+              <View style={styles.wholeBookActionsRow}>
+                {!activeBook.isOffline && (
                   <TouchableOpacity
                     style={styles.wholeBookBtn}
-                    onPress={() =>
-                      setSharePayload({ isWholeBook: true, book: activeBook })
-                    }
+                    onPress={() => downloadWholeBookOffline(activeBook)}
+                    disabled={!!downloadingBookKey}
                   >
-                    <Share2 color="#0084FF" size={17} />
-                    <Text style={styles.wholeBookBtnText}>Share Whole Book</Text>
+                    {downloadingBookKey === activeBook.bookKey ? (
+                      <ActivityIndicator color="#0084FF" size="small" />
+                    ) : (
+                      <Download color="#0084FF" size={17} />
+                    )}
+                    <Text style={styles.wholeBookBtnText}>
+                      {downloadingBookKey === activeBook.bookKey
+                        ? downloadProgressText
+                        : offlineBooks[activeBook.bookKey]
+                        ? "Saved Offline ✓"
+                        : "Download Book Offline"}
+                    </Text>
                   </TouchableOpacity>
-                </View>
+                )}
 
-                <Text style={styles.chaptersHeading}>ALL CHAPTERS</Text>
-                {activeBook.chapters.map((ch) => {
-                  const canDeleteCh =
-                    isHeadAdmin ||
-                    ch.authorId === currentUser.firebaseUid ||
-                    ch.authorName === currentUser.username;
-                  const pageCount = (ch.pages || [ch.pageUrl]).length;
-                  return (
-                    <TouchableOpacity
-                      key={ch.id}
-                      style={styles.chapterRow}
-                      onPress={() => openChapterAtPage(ch, 0)}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.chapterName}>{ch.chapter}</Text>
-                        <Text style={styles.chapterMeta}>
-                          {ch.workType === "BOOKWORK"
-                            ? "Bookwork"
-                            : "Notebook Work"}{" "}
-                          • {pageCount} Pages • By {ch.authorName}
+                <TouchableOpacity
+                  style={styles.wholeBookBtn}
+                  onPress={() =>
+                    setSharePayload({ isWholeBook: true, book: activeBook })
+                  }
+                >
+                  <Share2 color="#0084FF" size={17} />
+                  <Text style={styles.wholeBookBtnText}>Share Whole Book</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.chaptersHeading}>ALL CHAPTERS</Text>
+              {activeBook.chapters.map((ch, idx) => {
+                const canDeleteCh =
+                  isHeadAdmin ||
+                  ch.authorId === currentUser.firebaseUid ||
+                  ch.authorName === currentUser.username;
+                const pageCount = (ch.pages || [ch.pageUrl]).length;
+                return (
+                  <TouchableOpacity
+                    key={ch.id}
+                    activeOpacity={0.85}
+                    style={styles.chapterPillCard}
+                    onPress={() => openChapterAtPage(ch, 0)}
+                  >
+                    <View style={styles.chapterNumberBadge}>
+                      <Text style={styles.chapterNumberText}>{idx + 1}</Text>
+                    </View>
+
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.chapterName} numberOfLines={1}>
+                        {ch.chapter}
+                      </Text>
+                      <View style={styles.chapterMetaRow}>
+                        <View style={styles.workTypeTag}>
+                          <Text style={styles.workTypeTagText}>
+                            {ch.workType === "BOOKWORK" ? "BOOK" : "NOTEBOOK"}
+                          </Text>
+                        </View>
+                        <View style={styles.pageCountTag}>
+                          <Layers color="#0084FF" size={11} />
+                          <Text style={styles.pageCountTagText}>
+                            {pageCount} Pages
+                          </Text>
+                        </View>
+                        <Text style={styles.chapterAuthorText}>
+                          • {ch.authorName}
                         </Text>
                       </View>
-                      {canDeleteCh && !activeBook.isOffline && (
-                        <TouchableOpacity
-                          style={{ padding: 8 }}
-                          onPress={() => setChapterToDelete(ch)}
-                        >
-                          <Trash2 color="#EF4444" size={18} />
-                        </TouchableOpacity>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
+                    </View>
+
+                    {canDeleteCh && !activeBook.isOffline ? (
+                      <TouchableOpacity
+                        style={{ padding: 8 }}
+                        onPress={() => setChapterToDelete(ch)}
+                      >
+                        <Trash2 color="#EF4444" size={17} />
+                      </TouchableOpacity>
+                    ) : (
+                      <ChevronRight color="#64748B" size={18} />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
             </ScrollView>
           </View>
         )}
       </Modal>
 
-      {/* St.PageFlip 3D Reader */}
       <PageCurlReader
         visible={!!readingChapter}
         item={readingChapter}
@@ -1198,18 +1207,15 @@ export default function SyllabusScreen({ currentUser, route }) {
         onPageProgress={(ch, idx, total) => savePageProgress(ch, idx, total)}
         onSelectChapter={(ch) => openChapterAtPage(ch, 0)}
         currentUser={currentUser}
-        isBookmarked={
-          readingChapter ? bookmarks.includes(readingChapter.id) : false
-        }
+        isBookmarked={activeBook ? isBookSaved(activeBook) : false}
         onToggleBookmark={() =>
-          readingChapter && toggleBookmark(readingChapter.id)
+          activeBook && toggleWholeBookBookmark(activeBook)
         }
         onShare={(ch) => setSharePayload({ isWholeBook: false, chapter: ch })}
         onDelete={activeBook?.isOffline ? null : deleteChapterItem}
         onClose={() => setReadingChapter(null)}
       />
 
-      {/* Instagram-Style Share Sheet */}
       <InstagramShareSheet
         visible={!!sharePayload}
         onClose={() => setSharePayload(null)}
@@ -1241,7 +1247,6 @@ export default function SyllabusScreen({ currentUser, route }) {
         }
       />
 
-      {/* Upload Syllabus Modal (Includes Book Description + Category + Subject) */}
       {canUploadBooks && (
         <Modal
           visible={modalOpen}
@@ -1253,7 +1258,7 @@ export default function SyllabusScreen({ currentUser, route }) {
             contentContainerStyle={{ padding: 18 }}
           >
             <View style={styles.modalTop}>
-              <Text style={styles.modalTitle}>Add Book to Library</Text>
+              <Text style={styles.modalTitle}>Add to Library</Text>
               <TouchableOpacity onPress={() => setModalOpen(false)}>
                 <X color="#94A3B8" size={22} />
               </TouchableOpacity>
@@ -1266,16 +1271,6 @@ export default function SyllabusScreen({ currentUser, route }) {
               value={title}
               onChangeText={setTitle}
             />
-
-            <TextInput
-              style={[styles.input, { height: 76, textAlignVertical: "top" }]}
-              placeholder="Book Description (what this book/notes covers)..."
-              placeholderTextColor="#64748B"
-              value={bookDescription}
-              onChangeText={setBookDescription}
-              multiline
-            />
-
             <TextInput
               style={styles.input}
               placeholder="Chapter Number & Name (e.g. Chapter 1: Force)"
@@ -1622,7 +1617,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: 8,
     right: 8,
-    backgroundColor: "rgba(0,0,0,0.75)",
+    backgroundColor: "rgba(0,0,0,0.78)",
     padding: 6,
     borderRadius: 8,
   },
@@ -1691,119 +1686,68 @@ const styles = StyleSheet.create({
   },
   progressFill: { height: "100%", backgroundColor: "#0084FF", borderRadius: 3 },
   progressPct: { color: "#94A3B8", fontSize: 11, fontWeight: "700" },
-
-  // Shared Blue Card Header for Filter Menu & Books Page
-  fullBlackModal: { flex: 1, backgroundColor: "#000000" },
-  blueCardHeader: {
-    backgroundColor: "#0084FF",
-    paddingTop: 42,
-    paddingHorizontal: 16,
-    paddingBottom: 20,
-    borderBottomLeftRadius: 30,
-    borderBottomRightRadius: 30,
+  drawerCatRow: {
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
   },
-  blueCardTopRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
+  drawerCatBlock: {
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: "#0F172A",
   },
-  blueCardTitle: {
-    color: "#FFFFFF",
-    fontSize: 18,
-    fontWeight: "800",
-    flex: 1,
-  },
-  blueCardSubtitle: {
-    color: "rgba(255,255,255,0.88)",
-    fontSize: 12,
-    marginTop: 6,
-    paddingLeft: 6,
-  },
-  resetLink: { color: "#FFFFFF", fontSize: 13, fontWeight: "700", padding: 6 },
-  filterAllCard: {
-    backgroundColor: "#0B111A",
-    borderRadius: 14,
-    padding: 15,
-    borderWidth: 1.5,
-    borderColor: "#1E293B",
-    marginBottom: 12,
-  },
-  filterCategoryCard: {
-    backgroundColor: "#0B111A",
-    borderRadius: 16,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    marginBottom: 12,
-  },
-  drawerCatTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
+  drawerCatTitle: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
   drawerSubChip: {
     backgroundColor: "#000000",
     borderWidth: 1,
     borderColor: "#1E293B",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
-  },
-
-  // Books Page Blue Card Hero
-  bookBlueHeroCard: {
-    backgroundColor: "#0084FF",
-    paddingTop: 42,
-    paddingHorizontal: 16,
-    paddingBottom: 22,
-    borderBottomLeftRadius: 32,
-    borderBottomRightRadius: 32,
-  },
-  bookHeroRow: { flexDirection: "row", gap: 14, marginTop: 12 },
-  heroPoster: {
-    width: 108,
-    height: 160,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: "#FFFFFF",
-  },
-  categoryTagOnBlue: {
-    alignSelf: "flex-start",
-    backgroundColor: "rgba(0,0,0,0.28)",
     paddingHorizontal: 10,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderRadius: 8,
-    marginBottom: 6,
   },
-  categoryTagText: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" },
+  bookDetailContainer: { flex: 1, backgroundColor: "#000000" },
+  bookDetailHeader: {
+    paddingTop: 38,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
+    backgroundColor: "#0B111A",
+    borderBottomWidth: 1,
+    borderBottomColor: "#1E293B",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  bookDetailHeaderTitle: {
+    color: "#FFFFFF",
+    fontSize: 16,
+    fontWeight: "700",
+    flex: 1,
+  },
+  bookHero: { flexDirection: "row", gap: 14, marginBottom: 16 },
+  heroPoster: {
+    width: 110,
+    height: 165,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  heroCat: { color: "#0084FF", fontSize: 12, fontWeight: "700" },
   heroTitle: {
     color: "#FFFFFF",
-    fontSize: 20,
+    fontSize: 19,
     fontWeight: "800",
-    marginBottom: 4,
+    marginVertical: 4,
   },
-  heroMeta: {
-    color: "rgba(255,255,255,0.9)",
-    fontSize: 12,
-    marginBottom: 12,
-  },
+  heroMeta: { color: "#94A3B8", fontSize: 12, marginBottom: 12 },
   readFirstBtn: {
     flexDirection: "row",
     alignItems: "center",
     gap: 6,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: "#0084FF",
     paddingHorizontal: 14,
     paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 9,
     alignSelf: "flex-start",
-  },
-  bookDescBoxOnBlue: {
-    marginTop: 14,
-    backgroundColor: "rgba(0,0,0,0.22)",
-    borderRadius: 12,
-    padding: 12,
-  },
-  bookDescText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    lineHeight: 19,
   },
   wholeBookActionsRow: {
     flexDirection: "row",
@@ -1819,7 +1763,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#0084FF",
-    paddingVertical: 12,
+    paddingVertical: 11,
     paddingHorizontal: 10,
     borderRadius: 12,
   },
@@ -1831,18 +1775,71 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     marginBottom: 10,
   },
-  chapterRow: {
+  chapterPillCard: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 12,
     backgroundColor: "#0B111A",
     borderWidth: 1,
     borderColor: "#1E293B",
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 16,
+    padding: 12,
     marginBottom: 10,
   },
-  chapterName: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
-  chapterMeta: { color: "#94A3B8", fontSize: 12, marginTop: 3 },
+  chapterNumberBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#07192E",
+    borderWidth: 1,
+    borderColor: "#0084FF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  chapterNumberText: {
+    color: "#0084FF",
+    fontSize: 13,
+    fontWeight: "800",
+  },
+  chapterName: { color: "#FFFFFF", fontSize: 14.5, fontWeight: "700" },
+  chapterMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 5,
+    flexWrap: "wrap",
+  },
+  workTypeTag: {
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  workTypeTagText: {
+    color: "#94A3B8",
+    fontSize: 9.5,
+    fontWeight: "800",
+  },
+  pageCountTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "#07192E",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  pageCountTagText: {
+    color: "#0084FF",
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  chapterAuthorText: {
+    color: "#64748B",
+    fontSize: 11,
+  },
   shareActionBtn: {
     flexDirection: "row",
     alignItems: "center",
