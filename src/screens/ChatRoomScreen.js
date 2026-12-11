@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { Swipeable } from "react-native-gesture-handler";
 import * as ImagePicker from "expo-image-picker";
+import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system";
 import * as MediaLibrary from "expo-media-library";
 import * as Haptics from "expo-haptics";
@@ -28,7 +29,6 @@ import {
   BookOpen,
   Link2,
   Plus,
-  ChevronDown,
   BellOff,
   FolderInput,
   Bookmark,
@@ -38,6 +38,7 @@ import {
   MoreHorizontal,
   MessageSquare,
   BadgeCheck,
+  Film,
 } from "lucide-react-native";
 import {
   collection,
@@ -56,6 +57,11 @@ import {
 import { db, uploadImageToHost } from "../config/firebase";
 import { sendRemotePushNotification } from "../utils/pushNotifications";
 import {
+  uploadMediaDirectlyToTelegram,
+  isPlayableStreamUrl,
+  isAudioUriOrUrl,
+} from "../utils/tgUploader";
+import {
   HalfBottomSheet,
   FullPfpModal,
   InstagramShareSheet,
@@ -64,6 +70,7 @@ import {
 import ChatWallpaperSvg from "../components/ChatWallpaperSvg";
 import ChatInfoModal from "../components/ChatInfoModal";
 import CommunityCommentsSheet from "../components/CommunityCommentsSheet";
+import CustomTgMediaPlayer from "../components/CustomTgMediaPlayer";
 import MediaEditorModal, {
   WhatsAppCameraModal,
   WhatsAppGalleryModal,
@@ -81,6 +88,20 @@ function CustomSendSvg() {
       <Path
         d="M3.4 20.4L20.85 12.92C21.66 12.57 21.66 11.43 20.85 11.08L3.4 3.6C2.74 3.31 2.01 3.8 2.01 4.51L2 9.12C2 9.62 2.37 10.05 2.87 10.11L15 12L2.87 13.88C2.37 13.95 2 14.38 2 14.88L2.01 19.49C2.01 20.2 2.74 20.69 3.4 20.4Z"
         fill="#FFFFFF"
+      />
+    </Svg>
+  );
+}
+
+function WhiteDownArrowSvg() {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 4V19M12 19L5.5 12.5M12 19L18.5 12.5"
+        stroke="#FFFFFF"
+        strokeWidth="2.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </Svg>
   );
@@ -113,6 +134,8 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [messages, setMessages] = useState([]);
   const [pendingMessages, setPendingMessages] = useState([]);
   const [text, setText] = useState("");
+  const textRef = useRef("");
+  const typingTimerRef = useRef(null);
   const [replyTo, setReplyTo] = useState(null);
 
   const [defaultDoubleTapEmoji, setDefaultDoubleTapEmoji] = useState("❤️");
@@ -136,6 +159,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [editorBase64, setEditorBase64] = useState(null);
   const [viewerState, setViewerState] = useState({ visible: false, index: 0 });
+
+  const [tgUploadError, setTgUploadError] = useState("");
+  const [customPlayerState, setCustomPlayerState] = useState({
+    visible: false,
+    url: "",
+    kind: "video",
+    title: "Redo Media",
+  });
 
   const [dotsMenuOpen, setDotsMenuOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -322,14 +353,18 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   }, []);
 
   const handleTyping = (val) => {
+    textRef.current = val;
     setText(val);
-    updateDoc(doc(db, "chats", chatId), {
-      [`typing.${currentUser.firebaseUid}`]:
-        val.length > 0 ? currentUser.username : null,
-    }).catch(() => {});
+
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(() => {
+      updateDoc(doc(db, "chats", chatId), {
+        [`typing.${currentUser.firebaseUid}`]:
+          val.trim().length > 0 ? currentUser.username : null,
+      }).catch(() => {});
+    }, 350);
   };
 
-  // Updates unread counts + sends background FCM/Expo Push Notification even when recipient's app is closed
   const bumpMeta = async (previewText) => {
     const updates = {
       lastMessage: previewText,
@@ -400,7 +435,6 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
     forceScrollBottomRef.current = true;
     setPendingMessages((prev) => [...prev, tempMsg]);
-    setText("");
     setReplyTo(null);
 
     try {
@@ -428,8 +462,13 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
   };
 
   const sendTextOrSticker = async (extra = {}) => {
-    const clean = text.trim();
+    const clean = textRef.current.trim();
     if (!clean && !extra.stickerUrl) return;
+
+    textRef.current = "";
+    setText("");
+    if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
+
     await sendWithOptimisticStatus({
       localPreviewPayload: { text: clean, ...extra },
       previewText: extra.stickerUrl ? "Sent a sticker" : clean,
@@ -483,6 +522,55 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         return { imageUrl: remoteUrl };
       },
     });
+  };
+
+  const handlePickAndUploadToTelegram = async () => {
+    setAttachMenuOpen(false);
+    setTgUploadError("");
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: ["audio/*", "video/*"],
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+
+      const asset = res.assets[0];
+      const mime = asset.mimeType || "video/mp4";
+      const detectedKind =
+        mime.startsWith("audio/") || isAudioUriOrUrl(asset.name || asset.uri)
+          ? "audio"
+          : "video";
+
+      await sendWithOptimisticStatus({
+        localPreviewPayload: {
+          text:
+            asset.name ||
+            (detectedKind === "audio" ? "Audio Track" : "Video Clip"),
+          tgMediaKind: detectedKind,
+          tgFileName: asset.name || "media",
+        },
+        previewText:
+          detectedKind === "audio"
+            ? "Sent an audio track"
+            : "Sent a video clip",
+        uploadFn: async () => {
+          const uploaded = await uploadMediaDirectlyToTelegram({
+            fileUri: asset.uri,
+            fileName: asset.name || "media",
+            mimeType: mime,
+            mediaKind: detectedKind,
+          });
+          return {
+            text: uploaded.playableUrl || asset.name || "Media",
+            tgStreamUrl: uploaded.playableUrl || "",
+            tgMediaKind: uploaded.kind,
+            tgFileName: uploaded.fileName,
+          };
+        },
+      });
+    } catch (err) {
+      setTgUploadError(err?.message || "Telegram upload failed");
+    }
   };
 
   const handleOpenImageViewer = async (msg, clickedUrl) => {
@@ -556,6 +644,22 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
       toggleMessageSelection(msg.id);
       return;
     }
+
+    const streamUrl =
+      msg.tgStreamUrl ||
+      (msg.text || "").match(/https?:\/\/\S+/i)?.[0] ||
+      "";
+    if (streamUrl && (msg.tgStreamUrl || isPlayableStreamUrl(streamUrl))) {
+      setCustomPlayerState({
+        visible: true,
+        url: streamUrl,
+        kind:
+          msg.tgMediaKind || (isAudioUriOrUrl(streamUrl) ? "audio" : "video"),
+        title: msg.tgFileName || msg.senderName || "Redo Media",
+      });
+      return;
+    }
+
     const now = Date.now();
     const prev = lastTapMap.current[msg.id] || 0;
     if (now - prev < 300) {
@@ -601,6 +705,9 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
           imageUrl: m.imageUrl || null,
           imageUrls: m.imageUrls || null,
           stickerUrl: m.stickerUrl || null,
+          tgStreamUrl: m.tgStreamUrl || null,
+          tgMediaKind: m.tgMediaKind || null,
+          tgFileName: m.tgFileName || null,
           wholeBook: !!m.wholeBook,
           bookKey: m.bookKey || null,
           bookId: m.bookId || null,
@@ -705,13 +812,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
     <View style={styles.container}>
       <ChatWallpaperSvg />
 
+      {/* Thin Dark Top Header */}
       {isMultiSelectMode ? (
         <View style={styles.selectHeader}>
           <TouchableOpacity
             onPress={() => setSelectedIds([])}
-            style={{ padding: 6 }}
+            style={{ padding: 4 }}
           >
-            <X color="#FFFFFF" size={22} />
+            <X color="#FFFFFF" size={20} />
           </TouchableOpacity>
           <Text style={styles.selectCount}>{selectedIds.length} Selected</Text>
           <View style={{ flexDirection: "row", gap: 14, alignItems: "center" }}>
@@ -723,7 +831,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     setSelectedIds([]);
                   }}
                 >
-                  <Reply color="#FFFFFF" size={20} />
+                  <Reply color="#FFFFFF" size={19} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={async () => {
@@ -740,7 +848,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                     setSelectedIds([]);
                   }}
                 >
-                  <Pin color={ACCENT_BLUE} size={20} />
+                  <Pin color={ACCENT_BLUE} size={19} />
                 </TouchableOpacity>
               </>
             )}
@@ -752,20 +860,20 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
                 setForwardMessages(msgs);
               }}
             >
-              <Forward color={ACCENT_BLUE} size={21} />
+              <Forward color={ACCENT_BLUE} size={20} />
             </TouchableOpacity>
             <TouchableOpacity onPress={deleteSelectedMessages}>
-              <Trash2 color="#EF4444" size={21} />
+              <Trash2 color="#EF4444" size={20} />
             </TouchableOpacity>
           </View>
         </View>
       ) : (
-        <View style={styles.darkHeader}>
+        <View style={styles.thinDarkHeader}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             style={styles.headerIconBtn}
           >
-            <ArrowLeft color="#FFFFFF" size={22} />
+            <ArrowLeft color="#FFFFFF" size={20} />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -785,12 +893,12 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             </View>
 
             <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                 <Text style={styles.headerTitle} numberOfLines={1}>
                   {title}
                 </Text>
                 {otherUserLive?.isVerified && (
-                  <BadgeCheck color={ACCENT_BLUE} size={16} />
+                  <BadgeCheck color={ACCENT_BLUE} size={15} />
                 )}
               </View>
               <Text
@@ -810,7 +918,7 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             style={styles.headerIconBtn}
             onPress={() => setDotsMenuOpen(true)}
           >
-            <MoreHorizontal color="#FFFFFF" size={22} />
+            <MoreHorizontal color="#FFFFFF" size={20} />
           </TouchableOpacity>
         </View>
       )}
@@ -1215,19 +1323,32 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         }}
       />
 
+      {/* Centered Blue Back-to-Bottom Button with White Down Arrow SVG */}
       {(showJumpDown || hasNewBelow) && (
         <TouchableOpacity
-          style={styles.jumpDownBtn}
+          style={styles.centerJumpDownBtn}
+          activeOpacity={0.85}
           onPress={() => {
             forceScrollBottomRef.current = true;
             flatListRef.current?.scrollToEnd({ animated: true });
             setHasNewBelow(false);
           }}
         >
-          <ChevronDown color="#FFFFFF" size={22} />
+          <WhiteDownArrowSvg />
           {hasNewBelow && <View style={styles.newDot} />}
         </TouchableOpacity>
       )}
+
+      {tgUploadError ? (
+        <View style={styles.replyingBar}>
+          <Text style={{ color: "#EF4444", fontSize: 12, flex: 1 }}>
+            {tgUploadError}
+          </Text>
+          <TouchableOpacity onPress={() => setTgUploadError("")}>
+            <Text style={{ color: "#94A3B8", fontWeight: "700" }}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {replyTo && (
         <View style={styles.replyingBar}>
@@ -1276,6 +1397,14 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
             >
               <ImageIcon color={ACCENT_BLUE} size={18} />
               <Text style={styles.attachOptionText}>Gallery</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.attachOptionRow}
+              onPress={handlePickAndUploadToTelegram}
+            >
+              <Film color={ACCENT_BLUE} size={18} />
+              <Text style={styles.attachOptionText}>TG Audio / Video</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -1569,6 +1698,21 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
         onUnsend={handleViewerUnsend}
       />
 
+      <CustomTgMediaPlayer
+        visible={customPlayerState.visible}
+        mediaUrl={customPlayerState.url}
+        kind={customPlayerState.kind}
+        title={customPlayerState.title}
+        onClose={() =>
+          setCustomPlayerState({
+            visible: false,
+            url: "",
+            kind: "video",
+            title: "Redo Media",
+          })
+        }
+      />
+
       <InstagramShareSheet
         visible={forwardMessages.length > 0}
         onClose={() => setForwardMessages([])}
@@ -1701,27 +1845,27 @@ export default function ChatRoomScreen({ route, navigation, currentUser }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000000" },
-  darkHeader: {
-    paddingTop: 42,
-    paddingBottom: 12,
-    paddingHorizontal: 10,
+  thinDarkHeader: {
+    paddingTop: 34,
+    paddingBottom: 7,
+    paddingHorizontal: 8,
     backgroundColor: "#0B111A",
     flexDirection: "row",
     alignItems: "center",
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
-  headerIconBtn: { padding: 8 },
+  headerIconBtn: { padding: 6 },
   headerProfileTap: {
     flexDirection: "row",
     alignItems: "center",
     flex: 1,
-    gap: 10,
+    gap: 9,
   },
   headerPfp: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     borderWidth: 1,
     borderColor: "#1E293B",
   },
@@ -1729,24 +1873,23 @@ const styles = StyleSheet.create({
     position: "absolute",
     right: 0,
     bottom: 0,
-    width: 11,
-    height: 11,
-    borderRadius: 5.5,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     backgroundColor: "#22C55E",
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: "#0B111A",
   },
-  headerTitle: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
+  headerTitle: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
   headerSub: {
     color: "#94A3B8",
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: "600",
-    marginTop: 1,
   },
   selectHeader: {
-    paddingTop: 44,
-    paddingBottom: 12,
-    paddingHorizontal: 14,
+    paddingTop: 36,
+    paddingBottom: 8,
+    paddingHorizontal: 12,
     backgroundColor: "#07192E",
     flexDirection: "row",
     alignItems: "center",
@@ -1755,37 +1898,37 @@ const styles = StyleSheet.create({
   },
   selectCount: {
     color: "#FFFFFF",
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: "800",
     flex: 1,
-    marginLeft: 10,
+    marginLeft: 8,
   },
   quickReactBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-around",
     backgroundColor: "#0B111A",
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 12,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
-  reactChip: { padding: 6, borderRadius: 16, backgroundColor: "#000000" },
+  reactChip: { padding: 5, borderRadius: 16, backgroundColor: "#000000" },
   plusReactBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
   },
   syllabusStrip: {
-    maxHeight: 44,
+    maxHeight: 42,
     backgroundColor: "#0B111A",
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
   },
   syllabusPill: {
     flexDirection: "row",
@@ -1806,7 +1949,7 @@ const styles = StyleSheet.create({
     gap: 8,
     backgroundColor: "#0B111A",
     paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingVertical: 6,
     borderBottomWidth: 1,
     borderBottomColor: "#1E293B",
   },
@@ -1954,27 +2097,26 @@ const styles = StyleSheet.create({
     marginTop: 3,
     marginRight: 4,
   },
-  jumpDownBtn: {
+  centerJumpDownBtn: {
     position: "absolute",
-    right: 16,
-    bottom: 82,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#0B111A",
-    borderWidth: 1.5,
-    borderColor: ACCENT_BLUE,
+    alignSelf: "center",
+    bottom: 78,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
+    zIndex: 35,
   },
   newDot: {
     position: "absolute",
-    top: 4,
-    right: 4,
+    top: 3,
+    right: 3,
     width: 9,
     height: 9,
     borderRadius: 4.5,
-    backgroundColor: ACCENT_BLUE,
+    backgroundColor: "#FFFFFF",
   },
   swipeIcon: { justifyContent: "center", paddingHorizontal: 14 },
   replyingBar: {
@@ -2001,7 +2143,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 12,
     bottom: 72,
-    width: 190,
+    width: 205,
     backgroundColor: "#0B111A",
     borderRadius: 16,
     borderWidth: 1,
@@ -2021,8 +2163,8 @@ const styles = StyleSheet.create({
   inputRow: {
     flexDirection: "row",
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    paddingBottom: 16,
+    paddingVertical: 9,
+    paddingBottom: 15,
     backgroundColor: "#000000",
     alignItems: "center",
     gap: 10,
@@ -2053,13 +2195,13 @@ const styles = StyleSheet.create({
   pillInput: {
     flex: 1,
     color: "#FFFFFF",
-    paddingVertical: 10,
+    paddingVertical: 9,
     fontSize: 14,
   },
   sendBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: ACCENT_BLUE,
     justifyContent: "center",
     alignItems: "center",
