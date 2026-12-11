@@ -37,6 +37,9 @@ import {
   MoreVertical,
   Edit3,
   Grid,
+  RotateCw,
+  FlipHorizontal,
+  Check,
 } from "lucide-react-native";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../config/firebase";
@@ -58,7 +61,7 @@ const BRUSH_PRESETS = [
   { size: 3, mosaic: false },
   { size: 8, mosaic: false },
   { size: 16, mosaic: false },
-  { size: 22, mosaic: true }, // 4th icon: WhatsApp pixelate/mosaic blur brush
+  { size: 22, mosaic: true },
 ];
 
 const RAINBOW_STOPS = [
@@ -75,7 +78,6 @@ const RAINBOW_STOPS = [
   "#EC4899",
 ];
 
-// Reliable Android content:// and file:// -> Base64 reader
 export async function convertUriToBase64(uri, assetId = null) {
   let sourceUri = uri;
   if (assetId) {
@@ -85,7 +87,7 @@ export async function convertUriToBase64(uri, assetId = null) {
     } catch {}
   }
   const cacheTarget =
-    FileSystem.cacheDirectory + `educhat_edit_${Date.now()}.jpg`;
+    FileSystem.cacheDirectory + `redo_edit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.jpg`;
   try {
     await FileSystem.copyAsync({ from: sourceUri, to: cacheTarget });
     return await FileSystem.readAsStringAsync(cacheTarget, {
@@ -143,7 +145,7 @@ const buildEditorHtml = (base64Img) => `
   * { margin:0; padding:0; box-sizing:border-box; user-select:none; -webkit-user-select:none; }
   html, body { width:100%; height:100%; background:#000; display:flex; align-items:center; justify-content:center; overflow:hidden; touch-action:none; }
   #wrap { width:100%; height:100%; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-  canvas { max-width:100vw; max-height:68vh; background:#000; transform-origin: center center; }
+  canvas { max-width:100vw; max-height:60vh; background:#000; transform-origin: center center; }
 </style>
 </head>
 <body>
@@ -155,13 +157,17 @@ const buildEditorHtml = (base64Img) => `
   img.src = "data:image/jpeg;base64,${base64Img}";
 
   let rotateDeg = 0;
-  let cropMode = 0;
-  let mode = 'MOVE'; // 'MOVE' | 'DRAW'
+  let flipH = false;
+  let mode = 'MOVE'; // 'MOVE' | 'DRAW' | 'FREE_CROP'
   let brushColor = '#0084FF';
   let brushSize = 8;
   let isMosaicBrush = false;
   let strokes = [];
   let currentStroke = null;
+
+  // Free-hand crop rectangle in normalized canvas coords (0..1)
+  let cropRect = null; // { x1, y1, x2, y2 }
+  let croppingDrag = false;
 
   let items = [];
   let selectedId = null;
@@ -186,26 +192,18 @@ const buildEditorHtml = (base64Img) => `
   function render() {
     if (!img.naturalWidth) return;
     const swapped = (rotateDeg % 180) !== 0;
-    let baseW = swapped ? img.naturalHeight : img.naturalWidth;
-    let baseH = swapped ? img.naturalWidth : img.naturalHeight;
-
-    let sw = baseW, sh = baseH;
-    if (cropMode === 1) {
-      const m = Math.min(baseW, baseH);
-      sw = m; sh = m;
-    } else if (cropMode === 2) {
-      sw = Math.min(baseW, baseH * 0.8);
-      sh = sw / 0.8;
-    }
+    const baseW = swapped ? img.naturalHeight : img.naturalWidth;
+    const baseH = swapped ? img.naturalWidth : img.naturalHeight;
 
     const maxDim = 960;
-    const scale = Math.min(1, maxDim / Math.max(sw, sh));
-    c.width = Math.round(sw * scale);
-    c.height = Math.round(sh * scale);
+    const scale = Math.min(1, maxDim / Math.max(baseW, baseH));
+    c.width = Math.max(120, Math.round(baseW * scale));
+    c.height = Math.max(120, Math.round(baseH * scale));
 
     ctx.save();
     ctx.translate(c.width / 2, c.height / 2);
     ctx.rotate(rotateDeg * Math.PI / 180);
+    ctx.scale(flipH ? -1 : 1, 1);
     const drawScale = Math.max(c.width / baseW, c.height / baseH);
     const dw = img.naturalWidth * drawScale;
     const dh = img.naturalHeight * drawScale;
@@ -298,13 +296,34 @@ const buildEditorHtml = (base64Img) => `
       }
       ctx.restore();
     });
+
+    // Draw Free-Hand Crop Selection Box
+    if (cropRect && !window._exporting) {
+      const rx = Math.min(cropRect.x1, cropRect.x2) * c.width;
+      const ry = Math.min(cropRect.y1, cropRect.y2) * c.height;
+      const rw = Math.abs(cropRect.x2 - cropRect.x1) * c.width;
+      const rh = Math.abs(cropRect.y2 - cropRect.y1) * c.height;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+      ctx.fillRect(0, 0, c.width, ry);
+      ctx.fillRect(0, ry + rh, c.width, c.height - (ry + rh));
+      ctx.fillRect(0, ry, rx, rh);
+      ctx.fillRect(rx + rw, ry, c.width - (rx + rw), rh);
+
+      ctx.strokeStyle = '#0084FF';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([8, 5]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
   }
 
   function getCanvasPos(touch) {
     const rect = c.getBoundingClientRect();
     return {
-      nx: (touch.clientX - rect.left) / rect.width,
-      ny: (touch.clientY - rect.top) / rect.height,
+      nx: Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width)),
+      ny: Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height)),
       cx: ((touch.clientX - rect.left) / rect.width) * c.width,
       cy: ((touch.clientY - rect.top) / rect.height) * c.height,
     };
@@ -336,6 +355,7 @@ const buildEditorHtml = (base64Img) => `
     if (e.touches.length === 2) {
       draggingItem = false;
       currentStroke = null;
+      croppingDrag = false;
       const dx = e.touches[1].clientX - e.touches[0].clientX;
       const dy = e.touches[1].clientY - e.touches[0].clientY;
       twoFingerStartDist = Math.hypot(dx, dy) || 1;
@@ -354,6 +374,13 @@ const buildEditorHtml = (base64Img) => `
     const pos = getCanvasPos(e.touches[0]);
     tapStartTime = Date.now();
     tapMoved = false;
+
+    if (mode === 'FREE_CROP') {
+      croppingDrag = true;
+      cropRect = { x1: pos.nx, y1: pos.ny, x2: pos.nx, y2: pos.ny };
+      render();
+      return;
+    }
 
     if (mode === 'DRAW') {
       currentStroke = { color: brushColor, size: brushSize, mosaic: isMosaicBrush, pts: [{ x: pos.nx, y: pos.ny }] };
@@ -399,6 +426,13 @@ const buildEditorHtml = (base64Img) => `
     const pos = getCanvasPos(e.touches[0]);
     tapMoved = true;
 
+    if (mode === 'FREE_CROP' && croppingDrag && cropRect) {
+      cropRect.x2 = pos.nx;
+      cropRect.y2 = pos.ny;
+      render();
+      return;
+    }
+
     if (mode === 'DRAW' && currentStroke) {
       currentStroke.pts.push({ x: pos.nx, y: pos.ny });
       render();
@@ -417,7 +451,7 @@ const buildEditorHtml = (base64Img) => `
 
   document.getElementById('wrap').addEventListener('touchend', () => {
     const dt = Date.now() - tapStartTime;
-    if (!tapMoved && dt < 260 && selectedId) {
+    if (!tapMoved && dt < 260 && selectedId && mode === 'MOVE') {
       const it = items.find((x) => x.id === selectedId);
       if (it && it.kind === 'text') {
         window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'EDIT_TEXT_ITEM', item: it }));
@@ -425,21 +459,71 @@ const buildEditorHtml = (base64Img) => `
     }
     draggingItem = false;
     currentStroke = null;
+    croppingDrag = false;
   });
 
   window.setDrawMode = (active, col, sz, mosaic) => {
+    cropRect = null;
     mode = active ? 'DRAW' : 'MOVE';
     if (col) brushColor = col;
     if (sz) brushSize = sz;
     isMosaicBrush = !!mosaic;
+    render();
   };
   window.setBrushColor = (col) => { brushColor = col; };
   window.setBrushPreset = (sz, mosaic) => { brushSize = sz; isMosaicBrush = !!mosaic; };
   window.undoStroke = () => { strokes.pop(); render(); };
-  window.rotateCropStep = () => {
-    rotateDeg = (rotateDeg + 90) % 360;
-    if (rotateDeg === 0) cropMode = (cropMode + 1) % 3;
+
+  window.startFreeCrop = () => {
+    mode = 'FREE_CROP';
+    cropRect = { x1: 0.15, y1: 0.15, x2: 0.85, y2: 0.85 };
     render();
+  };
+
+  window.rotateImage90 = () => {
+    rotateDeg = (rotateDeg + 90) % 360;
+    cropRect = null;
+    render();
+  };
+
+  window.flipImageH = () => {
+    flipH = !flipH;
+    cropRect = null;
+    render();
+  };
+
+  window.applyFreeCrop = () => {
+    if (!cropRect) { mode = 'MOVE'; render(); return; }
+    const xMin = Math.min(cropRect.x1, cropRect.x2);
+    const yMin = Math.min(cropRect.y1, cropRect.y2);
+    const wNorm = Math.abs(cropRect.x2 - cropRect.x1);
+    const hNorm = Math.abs(cropRect.y2 - cropRect.y1);
+
+    cropRect = null;
+    mode = 'MOVE';
+
+    if (wNorm > 0.05 && hNorm > 0.05) {
+      const sx = Math.round(xMin * c.width);
+      const sy = Math.round(yMin * c.height);
+      const sw = Math.max(40, Math.round(wNorm * c.width));
+      const sh = Math.max(40, Math.round(hNorm * c.height));
+
+      const tempC = document.createElement('canvas');
+      tempC.width = sw;
+      tempC.height = sh;
+      tempC.getContext('2d').drawImage(c, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      img.onload = () => {
+        rotateDeg = 0;
+        flipH = false;
+        strokes = [];
+        items = [];
+        render();
+      };
+      img.src = tempC.toDataURL('image/jpeg', 0.9);
+    } else {
+      render();
+    }
   };
 
   window.upsertText = (payload) => {
@@ -512,6 +596,7 @@ const buildEditorHtml = (base64Img) => `
   };
 
   window.exportFinal = () => {
+    cropRect = null;
     window._exporting = true;
     render();
     const out = c.toDataURL('image/jpeg', 0.88);
@@ -530,7 +615,12 @@ const VIEW_MODES = [
   { key: "TWICE", label: "2", limit: 2 },
 ];
 
-export function WhatsAppCameraModal({ visible, onClose, onCaptured, onOpenGallery }) {
+export function WhatsAppCameraModal({
+  visible,
+  onClose,
+  onCaptured,
+  onOpenGallery,
+}) {
   const [facing, setFacing] = useState("back");
   const [flash, setFlash] = useState("off");
   const [permission, requestPermission] = useCameraPermissions();
@@ -617,7 +707,7 @@ export function WhatsAppGalleryModal({
   visible,
   onClose,
   onSendAssets,
-  onOpenEditorWithBase64,
+  onOpenEditorWithItems,
 }) {
   const [assets, setAssets] = useState([]);
   const [selected, setSelected] = useState([]);
@@ -665,17 +755,29 @@ export function WhatsAppGalleryModal({
     });
   };
 
-  // Fixed Pencil Icon Handler: converts image safely BEFORE switching to Editor Modal
+  // Converts all selected images into base64 items so user can edit any of them at the bottom
   const handlePressEditPencil = async () => {
     if (selected.length === 0 || preparingEdit) return;
     setPreparingEdit(true);
     try {
-      const target = selected[0];
-      const b64 = await convertUriToBase64(target.uri, target.id);
-      if (b64 && onOpenEditorWithBase64) {
+      const items = [];
+      for (const s of selected) {
+        const b64 = await convertUriToBase64(s.uri, s.id);
+        if (b64) {
+          items.push({
+            id: s.id,
+            uri: s.uri,
+            base64: b64,
+          });
+        }
+      }
+      if (items.length > 0 && onOpenEditorWithItems) {
+        const cap = caption.trim();
+        const lim = VIEW_MODES[viewModeIdx].limit;
         setSelected([]);
+        setCaption("");
         onClose();
-        onOpenEditorWithBase64(b64);
+        onOpenEditorWithItems(items, { caption: cap, viewLimit: lim });
       }
     } finally {
       setPreparingEdit(false);
@@ -813,11 +915,16 @@ export function WhatsAppGalleryModal({
 
 export default function MediaEditorModal({
   visible,
-  base64Image,
-  recipientName = "EduChat",
+  editorItems = [],
+  initialIndex = 0,
+  recipientName = "Redo",
   onClose,
   onSend,
 }) {
+  const [itemsQueue, setItemsQueue] = useState([]);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  // "PREVIEW" | "CROP_MENU" | "DOODLE" | "TEXT"
   const [editorMode, setEditorMode] = useState("PREVIEW");
   const [hdActive, setHdActive] = useState(false);
 
@@ -840,13 +947,19 @@ export default function MediaEditorModal({
   const [caption, setCaption] = useState("");
   const [sending, setSending] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+
   const webRef = useRef(null);
+  const exportingAllRef = useRef(false);
+  const collectedExportsRef = useRef([]);
 
   useEffect(() => {
-    setEditorMode("PREVIEW");
-    setCaption("");
-    setSelectedItem(null);
-  }, [base64Image]);
+    if (visible && editorItems.length > 0) {
+      setItemsQueue(editorItems.map((it, i) => ({ ...it, key: `${it.id || i}_${Date.now()}` })));
+      setActiveIdx(Math.min(initialIndex, editorItems.length - 1));
+      setEditorMode("PREVIEW");
+      setSelectedItem(null);
+    }
+  }, [visible, editorItems, initialIndex]);
 
   useEffect(() => {
     return onSnapshot(collection(db, "sticker_packs"), (snap) => {
@@ -854,12 +967,17 @@ export default function MediaEditorModal({
     });
   }, []);
 
-  if (!base64Image) return null;
+  const currentItem = itemsQueue[activeIdx] || itemsQueue[0];
+  if (!visible || !currentItem?.base64) return null;
+
   const currentMode = VIEW_MODES[viewModeIdx];
   const currentFont = FONT_OPTIONS[textFontIdx];
 
   const handleSend = () => {
+    if (sending) return;
     setSending(true);
+    exportingAllRef.current = true;
+    collectedExportsRef.current = [];
     webRef.current?.injectJavaScript("window.exportFinal(); true;");
   };
 
@@ -918,10 +1036,18 @@ export default function MediaEditorModal({
     );
   };
 
+  const switchToImageAtIndex = (nextIdx) => {
+    if (nextIdx === activeIdx) return;
+    setEditorMode("PREVIEW");
+    setSelectedItem(null);
+    setActiveIdx(nextIdx);
+  };
+
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        {editorMode === "PREVIEW" && (
+        {/* TOP BAR */}
+        {editorMode === "PREVIEW" || editorMode === "CROP_MENU" ? (
           <View style={styles.topBar}>
             <TouchableOpacity onPress={onClose} style={styles.circleToolBtn}>
               <X color="#FFFFFF" size={20} />
@@ -932,10 +1058,12 @@ export default function MediaEditorModal({
                 style={styles.circleToolBtn}
                 onPress={async () => {
                   const fileUri =
-                    FileSystem.documentDirectory + `edited_${Date.now()}.jpg`;
-                  await FileSystem.writeAsStringAsync(fileUri, base64Image, {
-                    encoding: FileSystem.EncodingType.Base64,
-                  });
+                    FileSystem.documentDirectory + `redo_img_${Date.now()}.jpg`;
+                  await FileSystem.writeAsStringAsync(
+                    fileUri,
+                    currentItem.base64,
+                    { encoding: FileSystem.EncodingType.Base64 }
+                  );
                   const { status } =
                     await MediaLibrary.requestPermissionsAsync();
                   if (status === "granted") {
@@ -966,13 +1094,21 @@ export default function MediaEditorModal({
                 </Text>
               </TouchableOpacity>
 
+              {/* Crop Button Opens Flip, Rotate & Free-Hand Crop Menu */}
               <TouchableOpacity
-                style={styles.circleToolBtn}
-                onPress={() =>
-                  webRef.current?.injectJavaScript(
-                    "window.rotateCropStep(); true;"
-                  )
-                }
+                style={[
+                  styles.circleToolBtn,
+                  editorMode === "CROP_MENU" && styles.circleToolActive,
+                ]}
+                onPress={() => {
+                  if (editorMode === "CROP_MENU") {
+                    setEditorMode("PREVIEW");
+                    webRef.current?.injectJavaScript("window.setDrawMode(false); true;");
+                  } else {
+                    setEditorMode("CROP_MENU");
+                    webRef.current?.injectJavaScript("window.startFreeCrop(); true;");
+                  }
+                }}
               >
                 <Crop color="#FFFFFF" size={18} />
               </TouchableOpacity>
@@ -1003,14 +1139,9 @@ export default function MediaEditorModal({
               </TouchableOpacity>
             </View>
           </View>
-        )}
-
-        {editorMode === "DOODLE" && (
+        ) : editorMode === "DOODLE" ? (
           <View style={styles.topBar}>
-            <TouchableOpacity
-              style={styles.donePillBtn}
-              onPress={exitDoodleMode}
-            >
+            <TouchableOpacity style={styles.donePillBtn} onPress={exitDoodleMode}>
               <Text style={styles.donePillText}>Done</Text>
             </TouchableOpacity>
 
@@ -1023,19 +1154,12 @@ export default function MediaEditorModal({
               >
                 <Undo2 color="#FFFFFF" size={18} />
               </TouchableOpacity>
-              <View
-                style={[
-                  styles.circleToolBtn,
-                  { backgroundColor: "#0084FF", borderColor: "#0084FF" },
-                ]}
-              >
+              <View style={[styles.circleToolBtn, styles.circleToolActive]}>
                 <PenTool color="#FFFFFF" size={18} />
               </View>
             </View>
           </View>
-        )}
-
-        {editorMode === "TEXT" && (
+        ) : (
           <View style={styles.topBar}>
             <TouchableOpacity
               style={styles.donePillBtn}
@@ -1107,11 +1231,13 @@ export default function MediaEditorModal({
           </View>
         )}
 
+        {/* CANVAS WORKSPACE */}
         <View style={{ flex: 1 }}>
           <WebView
+            key={currentItem.key}
             ref={webRef}
             originWhitelist={["*"]}
-            source={{ html: buildEditorHtml(base64Image) }}
+            source={{ html: buildEditorHtml(currentItem.base64) }}
             javaScriptEnabled
             onMessage={async (e) => {
               try {
@@ -1121,15 +1247,26 @@ export default function MediaEditorModal({
                 } else if (msg.type === "EDIT_TEXT_ITEM") {
                   enterTextMode(msg.item);
                 } else if (msg.type === "EXPORT") {
-                  await onSend(msg.data, {
+                  // Save edited dataUrl into current item & send
+                  const updatedQueue = itemsQueue.map((it, idx) =>
+                    idx === activeIdx ? { ...it, exportedDataUrl: msg.data } : it
+                  );
+                  const allDataUrls = updatedQueue.map(
+                    (it, idx) =>
+                      it.exportedDataUrl ||
+                      `data:image/jpeg;base64,${it.base64}`
+                  );
+                  await onSend(allDataUrls, {
                     caption: caption.trim(),
                     viewLimit: currentMode.limit,
                   });
                   setSending(false);
+                  exportingAllRef.current = false;
                   setCaption("");
                 }
               } catch {
                 setSending(false);
+                exportingAllRef.current = false;
               }
             }}
             style={{ flex: 1, backgroundColor: "#000000" }}
@@ -1186,8 +1323,87 @@ export default function MediaEditorModal({
           )}
         </View>
 
-        {editorMode === "PREVIEW" && (
+        {/* CROP SUB-MENU (Free-Hand Crop, Rotate 90°, Flip, Apply) */}
+        {editorMode === "CROP_MENU" && (
+          <View style={styles.cropMenuBar}>
+            <TouchableOpacity
+              style={styles.cropOptionBtn}
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.startFreeCrop(); true;")
+              }
+            >
+              <Crop color="#0084FF" size={16} />
+              <Text style={styles.cropOptionText}>Free-Hand</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.cropOptionBtn}
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.rotateImage90(); true;")
+              }
+            >
+              <RotateCw color="#FFFFFF" size={16} />
+              <Text style={styles.cropOptionText}>Rotate</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.cropOptionBtn}
+              onPress={() =>
+                webRef.current?.injectJavaScript("window.flipImageH(); true;")
+              }
+            >
+              <FlipHorizontal color="#FFFFFF" size={16} />
+              <Text style={styles.cropOptionText}>Flip</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.applyCropBtn}
+              onPress={() => {
+                webRef.current?.injectJavaScript("window.applyFreeCrop(); true;");
+                setEditorMode("PREVIEW");
+              }}
+            >
+              <Check color="#FFFFFF" size={16} />
+              <Text style={styles.applyCropText}>Crop</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* BOTTOM BAR */}
+        {editorMode === "PREVIEW" || editorMode === "CROP_MENU" ? (
           <View style={styles.previewBottomWrap}>
+            {/* Selected Images Strip at Bottom (Tap Any Image to Edit It) */}
+            {itemsQueue.length > 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 8, paddingVertical: 2 }}
+              >
+                {itemsQueue.map((it, idx) => {
+                  const isCurrent = idx === activeIdx;
+                  const thumbUri = it.uri
+                    ? it.uri
+                    : `data:image/jpeg;base64,${it.base64}`;
+                  return (
+                    <TouchableOpacity
+                      key={it.key}
+                      activeOpacity={0.85}
+                      onPress={() => switchToImageAtIndex(idx)}
+                      style={[
+                        styles.queueThumbWrap,
+                        isCurrent && styles.queueThumbActive,
+                      ]}
+                    >
+                      <Image
+                        source={{ uri: thumbUri }}
+                        style={styles.queueThumbImg}
+                      />
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
+
             <View style={styles.captionPillRow}>
               <ImageIcon color="#94A3B8" size={18} />
               <TextInput
@@ -1229,9 +1445,7 @@ export default function MediaEditorModal({
               </TouchableOpacity>
             </View>
           </View>
-        )}
-
-        {editorMode === "DOODLE" && (
+        ) : editorMode === "DOODLE" ? (
           <View style={styles.brushThicknessBar}>
             {BRUSH_PRESETS.map((preset, idx) => (
               <TouchableOpacity
@@ -1262,9 +1476,7 @@ export default function MediaEditorModal({
               </TouchableOpacity>
             ))}
           </View>
-        )}
-
-        {editorMode === "TEXT" && (
+        ) : (
           <View style={styles.fontCirclesBar}>
             <ScrollView
               horizontal
@@ -1721,6 +1933,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
+  circleToolActive: { backgroundColor: "#0084FF", borderColor: "#0084FF" },
   donePillBtn: {
     backgroundColor: "#0B111A",
     borderWidth: 1,
@@ -1788,6 +2001,40 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     minWidth: 180,
   },
+  cropMenuBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#0B111A",
+    borderTopWidth: 1,
+    borderTopColor: "#1E293B",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  cropOptionBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    backgroundColor: "#000000",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  cropOptionText: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" },
+  applyCropBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: "#0084FF",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  applyCropText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
   previewBottomWrap: {
     paddingHorizontal: 12,
     paddingTop: 8,
@@ -1795,6 +2042,18 @@ const styles = StyleSheet.create({
     backgroundColor: "#000000",
     gap: 10,
   },
+  queueThumbWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    overflow: "hidden",
+    borderWidth: 2,
+    borderColor: "#1E293B",
+  },
+  queueThumbActive: {
+    borderColor: "#0084FF",
+  },
+  queueThumbImg: { width: "100%", height: "100%" },
   captionPillRow: {
     flexDirection: "row",
     alignItems: "center",
